@@ -17,14 +17,15 @@ import look_header as lh
 
 CODE = open(lh.BIN, "rb").read()
 AT = lh.atlases()
-PRESET, SNAPSHOT, DIGIT, LABEL, SMALL = AT
+PRESET, SNAPSHOT, DIGIT, LABEL, SMALL = AT[:5]
 BLOB = lh.font_blob(AT)
 DIGIT_DX, CENTRE = lh.offsets_for(AT)
 FB0, FB1 = 0x285A3F50, 0x285A3F50 + 0xBB800
 VIEW = 0x2818C21C
 OLD, RET = 0x20000200, 0x20000100
 MODEL, NODES = 0x28300000, 0x28310000
-STUBS = {0x2813E63C: "lock", 0x2813E654: "unlock", 0x28150828: "get", 0x2808EE38: "wlock", 0x2808EE44: "wunlock", 0x2808EE28: "dirty", 0x28156C78: "tick", 0x281043E8: "sel", 0x28114A1C: "preset", 0x28148CCC: "desc"}
+STUBS = {0x2813E63C: "lock", 0x2813E654: "unlock", 0x28150828: "get", 0x2808EE38: "wlock", 0x2808EE44: "wunlock", 0x2808EE28: "dirty", 0x28156C78: "tick", 0x281043E8: "sel", 0x28114A1C: "preset", 0x28148CCC: "desc",
+         0x28139A24: "intype", 0x28139BB0: "outtype"}
 TEXTS = [VIEW + 0x16C0 + 0x30 * k for k in range(4)]            # number, name, bypass assign, controller assign
 EDITED, CAM, SNAPNUM = VIEW + 0x1820, VIEW + 0x1870, VIEW + 0x18BC
 SURFACES = [0x28400000 + 0x40 * k for k in range(7)]
@@ -65,7 +66,7 @@ class Ref:
             adv, out = adv * scale >> 8, (w * scale + 255) >> 8
             if x + adv > limit:
                 break
-            for j in range(max(0, -y), min(a.h, 60 - y)):
+            for j in range(max(0, -y), min(a.h, 300 - y)):
                 row = alpha[j * w:(j + 1) * w]
                 for d in range(min(out, 800 - x)):
                     if scale == 256:
@@ -131,6 +132,7 @@ class Floor:
         for a in STUBS:
             mu.mem_write(a, bytes.fromhex("7047"))
         self.log, self.s, self.ticks, self.selected, self.pids, self.boxes = [], None, 0, 0, {}, []
+        self.types, self.asked, self.areas = {}, [], []
         mu.hook_add(UC_HOOK_CODE, self.stub, begin=0x28000000, end=0x28200000)
         mu.hook_add(UC_HOOK_CODE, self.old, begin=OLD, end=OLD + 1)
         for k, w in enumerate(TEXTS):
@@ -179,7 +181,13 @@ class Floor:
             return
         assert mu.reg_read(UC_ARM_REG_SP) % 8 == 0, f"{name}: sp not 8-byte aligned"
         r0 = mu.reg_read(UC_ARM_REG_R0)
-        if name not in ("tick", "sel", "preset", "desc"):
+        if name in ("intype", "outtype"):
+            assert r0 == 0x28440000, "not the preset object"
+            block = mu.reg_read(UC_ARM_REG_R1)
+            self.asked.append((name, block))
+            mu.mem_write(mu.reg_read(UC_ARM_REG_R2), bytes([self.types.get((name, block), 0)]))
+            mu.reg_write(UC_ARM_REG_R0, 0)
+        if name not in ("tick", "sel", "preset", "desc", "intype", "outtype"):
             self.log.append((name, r0) if name in ("dirty", "get") else name)
         if name == "get":
             mu.mem_write(mu.reg_read(UC_ARM_REG_R1) + 4, struct.pack("<I", self.s["meters"]))
@@ -226,6 +234,10 @@ class Floor:
             allowed += [(fb + ((y + j) * 800 + x + i) * 2, fb + ((y + j) * 800 + x + i) * 2 + 2) for j in range(n) for i in range(n)
                         if not (n // 2 - 18 <= i < n // 2 + 18 and n // 2 - 18 <= j < n // 2 + 18) or
                         (i - (n - 48) // 2 < 10 and j - (n - 48) // 2 < 10)]
+        for x, y, w, h in self.areas:               # the input / output tiles and the places they blank
+            allowed += [(fb + ((y + j) * 800 + x) * 2, fb + ((y + j) * 800 + x + w) * 2) for j in range(h)]
+        allowed.append((lh.VA + len(CODE) - 32, lh.VA + len(CODE)))         # the tiles' drawn rows
+        allowed.append((0x29F8F000, 0x29F8F000 + 2 * 52 * 16))              # a lifted block's rows, kept
         for (base, was), (_, now) in zip(before, self.memory()):
             for o in range(0, len(was), 0x1000):
                 if was[o:o + 0x1000] != now[o:o + 0x1000]:
@@ -344,6 +356,24 @@ def tiles_test(preview):
         assert not any(clean[180 * 800 + x] for x in range(150, 701, 50)), (what, "a lit probe pixel: the paths would be blanked")
         if what == "first selected" and preview:
             save(got, preview.replace(".png", "_tiles.png"))
+    # a block lifted to be moved: what stood in its rows under the title bar is still there after the header
+    lift = slot_widget(0, 6)
+    f.mu.mem_write(lift + 0xC, struct.pack("<4I", 698, 88, 52, 68))
+    f.mu.mem_write(lift + 0x1C, bytes([4, 1]))
+    f.boxes = [(b[3] - 27, b[4] - 27, 54) for b in blocks]
+    background(f, FB0, 0x2945)
+    before = list(struct.unpack("<384000H", f.frame(FB0)))
+    got = list(struct.unpack("<384000H", f.paint(FB0)))
+    plain = list(before)
+    Ref(plain).header(f.s)
+    for y in range(0, 61):
+        for x in range(800):
+            kept = 672 <= x < 724 and y >= 54
+            assert got[y * 800 + x] == (before if kept else plain)[y * 800 + x], ("lifted", x, y)
+    f.mu.mem_write(lift + 0x1D, b"\x00")
+    background(f, FB0, 0x2945)
+    got = f.paint(FB0)
+    assert got[:800 * 61 * 2] == struct.pack("<384000H", *plain)[:800 * 61 * 2], "a hidden one kept"
     # no tiles: Focus View, switched off, no picture store, another view
     f.boxes = []
     for what, at, value, undo in (("Focus View", SETTINGS + 2, b"\x01", b"\x00"), ("switched off", lh.VA + 72, bytes(4), b"\x01\0\0\0"),
@@ -355,6 +385,166 @@ def tiles_test(preview):
         same(got, expect(f, before), what)
         f.mu.mem_write(at, undo)
     print("block tiles: selected, bypassed, rows and paths match pixel for pixel, non-blocks and guards leave the paths alone: OK")
+
+
+# the stock's picture table: 17 inputs and 13 outputs, 6 pictures each (the first six are the selected one's states)
+PICTURES = [[b, b + 3, b + 1, b + 2, b + 4, b + 5] for b in
+            (92, 86, 74, 62)] + [[116, 125, 117, 118, 126, 127]] + [[b, b + 3, b + 1, b + 2, b + 4, b + 5] for b in
+            (119, 80, 98, 98, 98, 98, 98, 98, 104, 110, 110, 110, 160, 160, 172, 178, 166, 184, 202, 190, 190, 154,
+             196, 196, 196)]
+IO_PICTURES_AT = 0x280D794C
+IO_AT = [VIEW + 0x9E4 + 0x4C * k for k in range(8)]
+ARROWS = [VIEW + 0x1908, VIEW + 0x192C]
+
+
+def io_widget(f, w, k, image, x, y, area, visible=1):
+    surface = 0x28450000 + 0x40 * k
+    f.mu.mem_write(w, struct.pack("<I", image))
+    f.mu.mem_write(w + 0xC, struct.pack("<4i", x, y, area[0], area[1]))
+    f.mu.mem_write(w + 0x1C, bytes([4, visible]))
+    f.mu.mem_write(w + 0x20, struct.pack("<I", surface))
+    f.mu.mem_write(surface + 16, struct.pack("<4i", *area))
+
+
+def io_ref(p, k, selected, name_at, arrow_area=None, area=None):
+    r = Ref(p)
+    cx, cy = 772 if k >= 4 else 28, (88, 149, 211, 272)[k % 4]
+    for a in (area, arrow_area):
+        if a:
+            w, h, x, y = a
+            r.rect(x, max(y, 61), w, h - (max(y, 61) - y), 0)
+    edge = 3 if selected else 1
+    r.rect(cx - 24, cy - 24, 48, 48, INK if selected else EDGE, 9)
+    r.rect(cx - 24 + edge, cy - 24 + edge, 48 - 2 * edge, 48 - 2 * edge, CARD, 9 - edge)
+    drawing, name = lh.IO[name_at]
+    for atlas, dy, s, c in ((6, -15, "OUT" if k >= 4 else "IN", DIM), (7, -2, drawing, INK), (5, 13, name, INK)):
+        wide = AT[atlas].width(s[:9])
+        scale = 44 * 256 // wide if wide > 44 else 256
+        r.text(atlas, cx - (wide * scale >> 9), cy + dy - 30, s[:9], c, cx + 24, 44)
+
+
+def io_test(preview):
+    assert len(PICTURES) == 30 and len(lh.IO) == 31
+    f, _ = tile_floor()
+    f.mu.mem_write(IO_PICTURES_AT, struct.pack("<180I", *(v for g in PICTURES for v in g)))
+    f.set(number="018", name="DS DC30 COMP")
+    plain = lambda k, tall=38: (36, tall, 757 if k >= 4 else 7, (88, 149, 211, 272)[k % 4] - tall // 2)
+    cases = (
+        # name, {widget: (picture, shown)}, arrow A shown, types, [(widget, selected, entry, arrow wiped)]
+        ("the unit's preset", {0: (86, 1), 2: (92, 1), 4: (172, 1), 6: (160, 1), 1: (92, 0)}, 1, {("outtype", 29): 1},
+         [(0, False, 1, False), (2, False, 30, True), (4, False, 19, False), (6, False, 18, False)]),
+        ("input selected, output none", {0: (89, 1), 2: (92, 1), 4: (172, 1), 6: (163, 1)}, 0, {("outtype", 29): 0},
+         [(0, True, 1, False), (2, False, 0, False), (4, False, 19, False), (6, True, 17, False)]),
+        ("shared pictures asked by type", {0: (98, 1), 1: (110, 1), 2: (74, 1), 4: (190, 1), 5: (196, 1), 6: (196, 1)}, 0,
+         {("intype", 0): 9, ("intype", 10): 14, ("outtype", 9): 8, ("outtype", 29): 12},
+         [(0, False, 9, False), (1, False, 14, False), (2, False, 2, False), (4, False, 25, False), (5, False, 27, False),
+          (6, False, 29, False)]),
+    )
+    for what, widgets, arrow, types, expected in cases:
+        f.mu.mem_write(lh.VA + len(CODE) - 32, bytes(32))
+        f.types, f.asked = types, []
+        f.areas = []
+        for k in range(8):
+            image, shown = widgets.get(k, (0, 0))
+            tall = 66 if image == 172 else 38
+            io_widget(f, IO_AT[k], k, image, 775 if k >= 4 else 25, (88, 149, 211, 272)[k % 4], plain(k, tall), shown)
+        io_widget(f, ARROWS[0], 8, 472, 25, 163, (26, 29, 12, 163), arrow)
+        io_widget(f, ARROWS[1], 9, 472, 25, 258, (26, 29, 12, 258), 0)
+        background(f, FB0, 0x2945)
+        p = list(struct.unpack("<384000H", f.frame(FB0)))
+        Ref(p).header(f.s)
+        for k, selected, entry, wiped in expected:
+            image = widgets[k][0]
+            io_ref(p, k, selected, entry, (26, 29, 12, 163) if wiped else None, plain(k, 66 if image == 172 else 38))
+            cx, cy = 772 if k >= 4 else 28, (88, 149, 211, 272)[k % 4]
+            w, h, x, y = plain(k, 66 if image == 172 else 38)
+            f.areas += [(cx - 24, cy - 24, 48, 48), (x, max(y, 61), w, h - (max(y, 61) - y))]
+            if wiped:
+                f.areas.append((12, 163, 26, 29))
+        got = f.paint(FB0)
+        same(got, struct.pack("<384000H", *p), what)
+        shared = {k: (("outtype" if k >= 4 else "intype"), 20 * (k >> 1 & 1) + 10 * (k & 1) + (9 if k >= 4 else 0))
+                  for k, _, _, _ in expected if widgets[k][0] in (98, 110, 160, 163, 190, 196)}
+        assert sorted(f.asked) == sorted(shared.values()), (what, f.asked, shared)
+        if what == "the unit's preset" and preview:
+            save(got, preview.replace(".png", "_io.png"))
+    # a path moved: its tile drawn at the new row, the old one wiped
+    f.types, f.areas = {}, []
+    f.mu.mem_write(lh.VA + len(CODE) - 32, bytes(32))
+    for k in range(8):
+        io_widget(f, IO_AT[k], k, 74 if k == 2 else 0, 25, 211, (36, 38, 7, 192), k == 2)
+    io_widget(f, ARROWS[0], 8, 472, 25, 163, (26, 29, 12, 163), 0)
+    f.areas = [(4, 187, 48, 48), (7, 192, 36, 38)]
+    background(f, FB0, 0x2945)
+    f.paint(FB0)
+    io_widget(f, IO_AT[2], 2, 74, 25, 238, (36, 38, 7, 219), 1)
+    f.areas = [(4, 187, 48, 48), (4, 214, 48, 48), (7, 219, 36, 38)]
+    background(f, FB0, 0x2945)
+    p = list(struct.unpack("<384000H", f.frame(FB0)))
+    Ref(p).header(f.s)
+    Ref(p).rect(4, 187, 48, 48, 0)
+    r = Ref(p)
+    r.rect(7, 219, 36, 38, 0)
+    r.rect(4, 214, 48, 48, EDGE, 9)
+    r.rect(5, 215, 46, 46, CARD, 8)
+    for atlas, dy, s, c in ((6, -15, "IN", DIM), (7, -2, "J", INK), (5, 13, "Guitar", INK)):
+        r.text(atlas, 28 - (AT[atlas].width(s) * 256 >> 9), 238 + dy - 30, s, c, 52, 44)
+    same(f.paint(FB0), struct.pack("<384000H", *p), "moved")
+    f.mu.mem_write(IO_AT[2] + 0x1D, b"\x00")
+    f.areas = [(4, 214, 48, 48)]
+    f.paint(FB0)
+    # a path moved down while the row under it went: the old tiles' erasing must not cut the new tile
+    f.types, f.areas = {}, []
+    f.mu.mem_write(lh.VA + len(CODE) - 32, bytes(32))
+    for k in range(8):
+        io_widget(f, IO_AT[k], k, 74 if k in (2, 3) else 0, 25, 272 if k == 3 else 211,
+                  (36, 38, 7, 253 if k == 3 else 192), k in (2, 3))
+    io_widget(f, ARROWS[0], 8, 472, 25, 163, (26, 29, 12, 163), 0)
+    f.areas = [(4, 187, 48, 48), (4, 248, 48, 48), (7, 192, 36, 38), (7, 253, 36, 38)]
+    background(f, FB0, 0x2945)
+    f.paint(FB0)
+    io_widget(f, IO_AT[2], 2, 74, 25, 242, (36, 38, 7, 223), 1)
+    f.mu.mem_write(IO_AT[3] + 0x1D, b"\x00")
+    f.areas = [(4, 187, 48, 48), (4, 218, 48, 48), (4, 248, 48, 48), (7, 223, 36, 38)]
+    background(f, FB0, 0x2945)
+    p = list(struct.unpack("<384000H", f.frame(FB0)))
+    r = Ref(p)
+    r.header(f.s)
+    r.rect(4, 187, 48, 48, 0)
+    r.rect(4, 248, 48, 48, 0)
+    r.rect(7, 223, 36, 38, 0)
+    r.rect(4, 218, 48, 48, EDGE, 9)
+    r.rect(5, 219, 46, 46, CARD, 8)
+    for atlas, dy, s, c in ((6, -15, "IN", DIM), (7, -2, "J", INK), (5, 13, "Guitar", INK)):
+        r.text(atlas, 28 - (AT[atlas].width(s) * 256 >> 9), 242 + dy - 30, s, c, 52, 44)
+    same(f.paint(FB0), struct.pack("<384000H", *p), "moved over a gone row")
+    f.mu.mem_write(IO_AT[2] + 0x1D, b"\x00")
+    f.areas = [(4, 218, 48, 48)]
+    f.paint(FB0)
+    # a widget hidden afterwards: its tile wiped once in that buffer, then left alone
+    f.types, f.areas = {("outtype", 29): 1}, []
+    for k in range(8):
+        io_widget(f, IO_AT[k], k, {0: 86, 1: 92, 2: 92, 4: 172, 5: 160, 6: 160}.get(k, 0), 775 if k >= 4 else 25,
+                  (88, 149, 211, 272)[k % 4], plain(k), k in (0, 1, 2, 4, 5, 6))
+    f.areas = [(748 if k >= 4 else 4, (88, 149, 211, 272)[k % 4] - 24, 48, 48) for k in (0, 1, 2, 4, 5, 6)]
+    f.areas += [(plain(k)[2], plain(k)[3], 36, 38) for k in (0, 1, 2, 4, 5, 6)]
+    background(f, FB0, 0x2945)
+    f.paint(FB0)
+    f.mu.mem_write(IO_AT[5] + 0x1D, b"\x00")
+    for k in (0, 1, 2, 4, 6):
+        f.mu.mem_write(IO_AT[k] + 0x1D, b"\x00")
+    f.areas = [(772 - 24 if k >= 4 else 4, (88, 149, 211, 272)[k % 4] - 24, 48, 48) for k in (0, 1, 2, 4, 5, 6)]
+    background(f, FB0, 0x2945)
+    p = list(struct.unpack("<384000H", f.frame(FB0)))
+    Ref(p).header(f.s)
+    for x, y, w, h in f.areas:
+        Ref(p).rect(x, y, w, h, 0)
+    same(f.paint(FB0), struct.pack("<384000H", *p), "hidden: wiped")
+    f.areas = []
+    background(f, FB0, 0x2945)
+    before = f.frame(FB0)
+    same(f.paint(FB0), expect(f, before), "wiped once only")
+    print("input / output tiles: names, drawings, selected border, shared pictures by type, hidden wiped once: OK")
 
 
 def main():
@@ -419,6 +609,7 @@ def main():
 
     print(f"look header: {len(cases)} pictures match pixel for pixel, leave / wipe / dirty, guards, registers, write bounds: OK")
     tiles_test(sys.argv[1] if len(sys.argv) > 1 else None)
+    io_test(sys.argv[1] if len(sys.argv) > 1 else None)
     print(f"code {len(CODE)} bytes, font {len(BLOB)} bytes")
 
 

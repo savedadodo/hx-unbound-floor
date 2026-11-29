@@ -40,7 +40,7 @@ def copy_stub(src, n):
 
 def read_local(p, pk, addr, n):
     """Local SRAM is outside the peek's reach: a small loop copies it into SDRAM, which is then read."""
-    assert 0x10080000 <= addr and addr + n <= 0x10092000 and n % 4 == 0 and 0 < n <= 0x2000
+    assert (0x10000000 <= addr and addr + n <= 0x10020000 or 0x10080000 <= addr and addr + n <= 0x10092000) and n % 4 == 0 and 0 < n <= 0x2000
     if not p.bulk:
         p.enable_bulk()
     pk.screen()
@@ -74,6 +74,7 @@ def main():
                 last, longest = struct.unpack_from("<2I", have, 16)
                 print(f"drawing the header took {last / 100:.2f} ms last, {longest / 100:.2f} ms at most")
                 have[4:8], have[12:84] = code[4:8], code[12:84]          # the old pointer, the drawn bits and the times
+                have[-32:] = code[-32:]                                  # the tiles' drawn rows
                 print("code as built:", have == code, "| font as built:", pk.read(lh.FONT_VA, len(blob)) == blob)
                 return
             if mode == "on":

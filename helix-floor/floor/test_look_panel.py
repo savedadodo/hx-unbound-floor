@@ -1,0 +1,764 @@
+"""Emulator test of m4/look_panel.bin against the stock widget code of a built Floor image (build it first:
+python look_panel.py). Run directly:
+
+  python test_look_panel.py BUILT.hxf [preview.png]
+
+Needs the owner's own image (nothing of it is shipped). Stock setters and layout routines run as they are; only the
+screen lock, unlock, dirty mark and widget registration are stubbed.
+"""
+import struct
+import sys
+
+from unicorn import Uc, UcError, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5,
+                               UC_ARM_REG_R6, UC_ARM_REG_R7, UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10, UC_ARM_REG_R11,
+                               UC_ARM_REG_LR, UC_ARM_REG_SP, UC_ARM_REG_PC)
+
+import look_panel as lp
+from upstream import TOOLS
+
+sys.path.insert(0, TOOLS)
+import patch_amp as pa  # noqa: E402
+
+CODE = open(lp.BIN, "rb").read()
+FB0, FB1 = 0x285A3F50, 0x285A3F50 + 0xBB800
+HOME_VIEW, SCREEN0, STATE60 = 0x2818C21C, 0x281737D8, 0x281852B4
+SLIDERS, VALUES, NAMES = 0x281B9200, 0x281B8FF0, 0x281B8B5C
+PANEL_LO, PANEL_HI = 0x281B8900, 0x281B97C0
+LAYOUT = 0x280CE02C                     # the home knob panel's layout routine
+OLD, RET, SP = 0x20000200, 0x20000100, 0x20008000
+KEPT = [UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7, UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10,
+        UC_ARM_REG_R11]
+STUBS = (0x2808EE38, 0x2808EE44, 0x2808EE28, 0x2808EE50, 0x28156C78)
+
+
+def segments(path):
+    data, _ = pa.load_l6ia_from_any(path)
+    e0 = pa.get_entry_swapped(data, 0)
+    off = 0x34
+    for _ in range(struct.unpack_from("<5I", e0, 0)[4]):
+        size, dst, nxt = struct.unpack_from("<3I", e0, off)
+        yield dst, e0[off + 12:off + 12 + size]
+        off = nxt
+
+
+class Floor:
+    def __init__(self, segs, hooked):
+        mu = self.mu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+        for b, s in ((0x10000000, 0x100000), (0x28000000, 0x2000000), (0x20000000, 0x10000)):
+            mu.mem_map(b, s)
+        for dst, seg in segs:
+            mu.mem_write(dst, bytes(seg))
+        for a in STUBS:
+            mu.mem_write(a, bytes.fromhex("00207047"))          # movs r0, #0; bx lr
+        mu.mem_write(lp.VA, CODE)
+        mu.mem_write(lp.VA + 24, struct.pack("<I", OLD | 1))
+        mu.mem_write(OLD, bytes.fromhex("77207047"))            # movs r0, #0x77; bx lr
+        mu.mem_write(PANEL_LO, bytes(PANEL_HI - PANEL_LO))
+        mu.mem_write(HOME_VIEW, bytes(0x1A00))
+        if hooked:
+            for at, off in lp.HOOKS.values():
+                mu.mem_write(at, bytes.fromhex("5ff800f0") + struct.pack("<I", (lp.VA + off) | 1))
+
+    def call(self, at, r0=0, r1=0, r2=0, r3=0, count=3_000_000):
+        mu = self.mu
+        for reg, v in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), (r0, r1, r2, r3)):
+            mu.reg_write(reg, v & 0xFFFFFFFF)
+        for k, reg in enumerate(KEPT):
+            mu.reg_write(reg, 0x1111 * (k + 1))
+        mu.reg_write(UC_ARM_REG_SP, SP)
+        mu.reg_write(UC_ARM_REG_LR, RET | 1)
+        mu.emu_start(at | 1, RET, count=count)
+        assert mu.reg_read(UC_ARM_REG_PC) == RET, f"did not return from {at:#x}"
+        assert mu.reg_read(UC_ARM_REG_SP) == SP, "stack not restored"
+        assert [mu.reg_read(r) for r in KEPT] == [0x1111 * (k + 1) for k in range(8)], "saved registers changed"
+        return mu.reg_read(UC_ARM_REG_R0)
+
+    def word(self, a):
+        return struct.unpack("<I", self.mu.mem_read(a, 4))[0]
+
+
+def panel_layout(segs):
+    stock, new = Floor(segs, False), Floor(segs, True)
+    for f in (stock, new):
+        f.call(LAYOUT)
+    rows = []
+    for what, base, stride, at, want_stock, want_new in (("name", NAMES, 0x30, 0xC, 457, 457),
+                                                         ("slider", SLIDERS, 0x5C, 4, 425, 369),
+                                                         ("value", VALUES, 0x30, 0xC, 398, 411)):
+        for i in range(6):
+            w = base + stride * i
+            got = stock.word(w + at), new.word(w + at)
+            assert got == (want_stock, want_new), f"{what} {i}: {got}"
+        rows.append(f"{what} y {want_stock} -> {want_new}")
+    a = bytes(stock.mu.mem_read(PANEL_LO, PANEL_HI - PANEL_LO))
+    b = bytes(new.mu.mem_read(PANEL_LO, PANEL_HI - PANEL_LO))
+    moved = []
+    for o in range(0, len(a), 4):
+        x, y = struct.unpack_from("<i", a, o)[0], struct.unpack_from("<i", b, o)[0]
+        if x != y:
+            assert 340 <= x <= 457 and (y in (x - 24, x - 30) or (x, y) in ((425, 369), (398, 411))), \
+                f"unexpected change at {PANEL_LO + o:#x}: {x} -> {y}"
+            moved.append(PANEL_LO + o)
+    print("panel layout:", "; ".join(rows) + f"; {len(moved)} words moved, all as intended")
+
+
+def colours(segs):
+    """The rectangle routine through the hook: the greys change, everything else is drawn as the stock does."""
+    plain, f = Floor(segs, False), Floor(segs, True)
+    canvas = 0x28400000
+    cases = ((800, 1, 0xB1B1B1, 0x262932), (4, 4, 0xB1B1B1, 0xB072E0), (1, 350, 0xB1B1B1, 0x262932),
+             (800, 1, 0x979797, 0x262932), (60, 40, 0x979797, 0x979797), (91, 4, 0x6B6B6B, 0x6A4690),
+             (800, 1, 0x6B6B6B, 0x262932), (118, 4, 0x4D4D4D, 0x2B2E37), (750, 2, 0x808080, 0x4A4E59),
+             (400, 2, 0xFFFFFF, 0xB072E0), (4, 2, 0xFFFFFF, 0xFFFFFF), (128, 85, 0x000000, 0x000000),
+             (800, 2, 0xEAD82F, 0xEAD82F))
+    for w, h, colour, want in cases:
+        for g, c in ((plain, want), (f, colour)):
+            g.mu.mem_write(canvas, bytes(768000))
+            g.mu.mem_write(SP, struct.pack("<3I", h, c, 0))
+            g.call(lp.HOOKS["fill"][0], canvas, 0, 10, w)
+        a, b = (bytes(g.mu.mem_read(canvas, 768000)) for g in (plain, f))
+        assert a == b, f"{w}x{h} #{colour:06x}: not drawn as #{want:06x}"
+        assert any(a) == bool(want), (w, h, colour)
+    print(f"colours: {len(cases)} rectangles drawn as intended")
+
+
+def cards(segs, shot=None):
+    """The picture widget's drawing through the hook, its stock body skipped: a grey button becomes a card, once."""
+    f = Floor(segs, True)
+    mu = f.mu
+    mu.mem_write(0x2808E574, bytes.fromhex("06b070bd"))        # add sp, #0x18; pop {r4, r5, r6, pc}
+    canvas, w, surf = FB0, 0x281B8E28 + 0x24, 0x281B8F28
+    mu.mem_write(w + 0xC, struct.pack("<4i", 199, 371, 128, 85))
+    mu.mem_write(w + 0x1C, b"\x01\x01")
+    mu.mem_write(w + 0x20, struct.pack("<I", surf))
+    mu.mem_write(surf + 0x24, b"\x01")
+    grey = lambda v: v << 10 | v << 5 | v
+    for ground, level in ((9, 5), (4, 3)):
+        mu.mem_write(canvas, bytes(768000))
+        for y in range(371, 456):
+            mu.mem_write(canvas + 2 * (y * 800 + 135), struct.pack("<H", grey(ground)) * 128)
+        for i, v in enumerate((31, 20, 0)):                     # white lettering, its soft edge, black
+            mu.mem_write(canvas + 2 * (400 * 800 + 160 + i), struct.pack("<H", grey(v)))
+        f.call(lp.HOOKS["picture"][0], canvas, 0, w, count=20_000_000)
+        once = bytes(mu.mem_read(canvas, 768000))
+        px = lambda x, y: struct.unpack_from("<H", once, 2 * (y * 800 + x))[0]
+        assert px(150, 390) == level << 10 | level << 5 | level + 2, hex(px(150, 390))
+        assert px(135, 371) == 0 and px(199, 371) == 6 << 10 | 6 << 5 | 8 and px(135, 400) == px(199, 371)
+        assert px(160, 400) == grey(31) and px(162, 400) == 2 and 5 < (px(161, 400) & 31) < 31
+        assert px(134, 400) == 0 and px(263, 400) == 0 and px(150, 456) == 0, "drawn outside the button"
+        mu.ctl_flush_tb()
+        f.call(lp.HOOKS["picture"][0], canvas, 0, w, count=20_000_000)
+        assert bytes(mu.mem_read(canvas, 768000)) == once, "a second drawing changed the card"
+    mu.mem_write(surf + 0x24, b"\x00")                        # not to be drawn: untouched
+    mu.mem_write(canvas + 2 * (390 * 800 + 150), struct.pack("<H", grey(9)))
+    f.call(lp.HOOKS["picture"][0], canvas, 0, w)
+    assert bytes(mu.mem_read(canvas + 2 * (390 * 800 + 150), 2)) == struct.pack("<H", grey(9))
+    print("cards: grey buttons become rounded cards once; others untouched")
+
+
+def corners(segs):
+    """A path corner picture's greys take the lines' colour as it is drawn; other pictures stay; in move mode the line
+    under a lifted block is drawn on."""
+    f = Floor(segs, True)
+    mu = f.mu
+    mu.mem_write(0x2808E574, bytes.fromhex("06b070bd"))        # the stock body: add sp, #0x18; pop {r4, r5, r6, pc}
+    grey = lambda v: v << 10 | v << 5 | v
+    soft = 9 << 10 | 9 << 5 | 11
+    w = HOME_VIEW + 0x11B4
+    put = lambda x, y, v: mu.mem_write(FB0 + 2 * (y * 800 + x), struct.pack("<H", v))
+    px = lambda x, y: struct.unpack("<H", mu.mem_read(FB0 + 2 * (y * 800 + x), 2))[0]
+    for image, changed in ((567, True), (563, True), (568, True), (562, False), (569, False), (86, False)):
+        mu.mem_write(w, struct.pack("<I", image))
+        mu.mem_write(w + 0xC, struct.pack("<4i", 480, 91, 10, 8))
+        mu.mem_write(w + 0x1C, b"\x02\x01")                   # anchored at its top right
+        mu.mem_write(FB0, bytes(768000))
+        for i, v in enumerate((16, 8, 31, 1)):
+            put(470 + i, 91, grey(v))
+        put(479, 98, grey(16))
+        put(480, 91, grey(16))                                  # outside the picture
+        put(469, 91, grey(16))
+        put(475, 92, 0x7C00)                                    # a colour stays
+        for _ in range(2):
+            f.call(lp.HOOKS["picture"][0], FB0, 0, w)
+        got = [px(470, 91), px(471, 91), px(472, 91), px(479, 98), px(480, 91), px(469, 91), px(475, 92)]
+        want = [soft, 4 << 10 | 4 << 5 | 5, soft, soft] if changed else [grey(16), grey(8), grey(31), grey(16)]
+        assert got == want + [grey(16), grey(16), 0x7C00], (image, [hex(v) for v in got])
+    lifted = HOME_VIEW + 0x64 + 6 * 0x4C
+    mu.mem_write(lifted + 0xC, struct.pack("<4i", 358, 88, 52, 68))
+    mu.mem_write(lifted + 0x1C, b"\x04\x01")
+    mu.mem_write(HOME_VIEW, struct.pack("<I", 1))
+    for state, filled in ((1, True), (0, False)):
+        mu.mem_write(STATE60, bytes([state]))
+        mu.mem_write(FB0, bytes(768000))
+        for y in (118, 119):
+            put(331, y, soft)
+            put(384, y, soft)
+        put(340, 118, 0x7FFF)                                   # the picture's own pixel stays
+        put(331, 117, soft)                                     # a line on one side only: left alone
+        put(331, 100, soft)                                     # above the picture's foot: left alone
+        put(384, 100, soft)
+        mu.ctl_flush_tb()
+        assert f.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000) == 0x77
+        row = [px(x, 119) for x in range(332, 384)]
+        assert row == [soft if filled else 0] * 52, (state, row[:5])
+        assert (px(340, 118), px(350, 118)) == (0x7FFF, soft if filled else 0)
+        assert (px(350, 117), px(350, 100), px(330, 119), px(385, 119)) == (0, 0, 0, 0)
+    print("corners take the lines' colour; the line under a lifted block is drawn on in move mode only")
+
+
+def preset_cards(segs):
+    """The preset list: clears inside a card take its colour, the paint puts cards round what the stock drew, once, and
+    follows the selection."""
+    f = Floor(segs, True)
+    mu = f.mu
+    node, sets, rows = 0x28175370, 0x2818B6F0, 0x2818BDB8
+    card, picked, edge, rail = 2 << 10 | 3 << 5 | 4, 5 << 10 | 3 << 5 | 7, 22 << 10 | 14 << 5 | 28, 5 << 10 | 5 << 5 | 7
+    mu.mem_write(node, struct.pack("<I", 1))
+    for i in range(8):
+        mu.mem_write(sets + 0x30 * i + 0x18, bytes([1 if i == 2 else 3]))
+        mu.mem_write(rows + 0x30 * i + 0x18, bytes([1 if i == 0 else 3]))
+    mu.mem_write(lp.VA + lp.OLD_PRESETS_AT, struct.pack("<I", OLD | 1))
+    mu.mem_write(FB0, bytes(768000))
+    px = lambda x, y: struct.unpack("<H", mu.mem_read(FB0 + 2 * (y * 800 + x), 2))[0]
+
+    def clear(x, y, w, h, colour=0):
+        mu.mem_write(SP, struct.pack("<3I", h, colour, 0))
+        f.call(lp.HOOKS["fill"][0], FB0, x, y, w)
+
+    bar = 2 << 10 | 2 << 5 | 3
+    mu.mem_write(FB0 + 2 * (85 * 800 + 400), struct.pack("<H", 0x7FFF))       # lettering
+    assert f.call(lp.VA + lp.PRESETS_AT, FB0, 0, 0, count=60_000_000) == 0x77, "the old paint's result"
+    assert px(400, 85) == 0x7FFF, "the lettering was painted over"
+    assert (px(500, 0), px(500, 39), px(500, 40)) == (bar, bar, 0), "the header"
+    assert (px(238, 85), px(236, 85), px(235, 85), px(513, 85), px(515, 85)) == (picked, edge, 0, edge, 0)
+    assert (px(238, 155), px(236, 155), px(520, 85), px(795, 85), px(796, 85)) == (card, card, card, card, 0)
+    assert (px(300, 115), px(300, 118), px(300, 325), px(300, 327)) == (edge, 0, card, 0)
+    assert (px(6, 140), px(7, 140), px(4, 140), px(150, 125), px(6, 68)) == (rail, edge, rail, rail, 0), "the setlist pill"
+    once = bytes(mu.mem_read(FB0, 768000))
+    f.call(lp.VA + lp.PRESETS_AT, FB0, 0, 0, count=60_000_000)
+    assert bytes(mu.mem_read(FB0, 768000)) == once, "a second paint changed the cards"
+    clear(250, 153, 120, 30)                                   # the stock clears a name before drawing it
+    assert px(250, 153) == card and px(369, 182) == card and px(370, 153) == card
+    clear(250, 83, 120, 30)
+    assert px(250, 83) == picked
+    clear(50, 5, 100, 30)                                      # the title's, in the header
+    assert px(50, 5) == bar
+    clear(232, 40, 1, 310)                                     # the upright line: not inside a card
+    assert px(232, 100) == 0
+    clear(0, 0, 800, 480)
+    assert not any(bytes(mu.mem_read(FB0, 768000))), "the full clear is not black"
+    mu.mem_write(FB0, once)
+    for i, style in ((0, 3), (5, 1)):                          # the selection moves to the second column
+        mu.mem_write(rows + 0x30 * i + 0x18, bytes([style]))
+    f.call(lp.VA + lp.PRESETS_AT, FB0, 0, 0, count=60_000_000)
+    assert (px(238, 85), px(236, 85), px(520, 155), px(518, 155), px(400, 85)) == (card, card, picked, edge, 0x7FFF)
+    for x, y, want in ((300, 98, card), (600, 134, picked), (600, 238, card), (300, 12, bar), (60, 28, bar)):
+        mu.mem_write(FB0 + 2 * (y * 800 + x), bytes(16))      # a letter's black box, drawn by a later change of text
+        f.call(lp.VA + lp.PRESETS_AT, FB0, 0, 0, count=60_000_000)
+        assert (px(x, y), px(x + 7, y)) == (want, want), ("black box left", x, y, px(x, y))
+    arrow, surf = 0x2818B39C, 0x2818B4E0                      # a hidden picture: it erases only the corner pixel
+    mu.mem_write(arrow + 0x20, struct.pack("<I", surf))
+    mu.mem_write(surf, struct.pack("<8i", 12, 24, 307, 103, 12, 24, 307, 103))
+    f.call(lp.VA + lp.PRESETS_AT, FB0, 0, 0, count=60_000_000)
+    assert struct.unpack("<8i", mu.mem_read(surf, 32)) == (1, 1, 0, 479) * 2
+    mu.mem_write(node, struct.pack("<I", 0))                   # another screen: clears stay black
+    clear(250, 153, 120, 30)
+    assert px(250, 153) == 0
+    print("preset list: header, rail and two columns of cards, the selected one purple, clears inside keep the colour")
+
+
+def preset_widgets(segs):
+    """The list shown: its widgets go to the rail and cards and the knob title into the header; hidden: the title goes
+    back. Folder pictures and the setlist arrow are drawn as hidden widgets, and keep their own flag."""
+    f = Floor(segs, True)
+    mu = f.mu
+    title, picture = 0x281B8ACC, 0x281B899C
+    lists = ((0x2818B0AC, 50), (0x2818B6F0, 77), (0x2818BA20, 350), (0x2818BDB8, 414))
+    for first, x in lists:
+        for i in range(8):
+            w = first + 0x30 * i
+            mu.mem_write(w + 8, struct.pack("<2i", x, 25 + 39 * i))
+    line = 0x2818C0E0
+    mu.mem_write(line + 4, struct.pack("<4i", 333, 0, 1, 350))
+    mu.mem_write(lp.VA + lp.OLD_PL_AT, struct.pack("<I", OLD | 1))
+    mu.mem_write(lp.VA + lp.LIFTED_AT, bytes(4))               # the home view is hidden under the list
+    f.call(lp.HOOKS["text"][0], title, 50, 359)
+    f.call(lp.HOOKS["image"][0], picture, 25, 359)
+
+    def event(kind, shown):
+        mu.ctl_flush_tb()
+        assert f.call(lp.VA + lp.PL_AT, kind, shown, 0x2818AD84) == 0x77, "the old handler's result was lost"
+
+    at = lambda w, o: (f.word(w + o), f.word(w + o + 4))
+    event(1, 1)                                                # another event: nothing moves
+    assert at(title, 8) == (50, 359) and at(0x2818BDB8, 8) == (414, 25)
+    for turn in range(2):
+        event(0, 1)
+        assert at(title, 8) == (50, 5) and at(picture, 0xC) == (25, 5), (at(title, 8), at(picture, 0xC))
+        assert at(0x2818B0AC, 8) == (206, 53) and at(0x2818B6F0 + 0x30 * 7, 8) == (16, 305)
+        assert at(0x2818BA20, 8) == (250, 57) and at(0x2818BDB8, 8) == (250, 83)
+        assert at(0x2818BDB8 + 0x30 * 7, 8) == (532, 54 + 210 + 29)
+        assert at(line, 4) == (232, 40) and at(line, 0xC) == (1, 310)
+        assert at(0x2818B3E4, 0xC) == (506, 41) and at(0x2818B408, 0xC) == (506, 330)
+        f.call(lp.HOOKS["text"][0], title, 60, 359)             # the stock sets the title again while the list shows
+        assert at(title, 8) == (60, 5)
+        f.call(lp.HOOKS["text"][0], title, 50, 5)               # or copies a header y
+        assert at(title, 8) == (50, 5)
+        event(0, 0)
+        assert at(title, 8) == (50, 359) and at(picture, 0xC) == (25, 359), "the title stayed up"
+        f.call(lp.HOOKS["text"][0], title, 50, 5)
+        assert at(title, 8) == (50, 359)
+    # the stock body replaced by: copy the shown flag it sees to the byte after it
+    mu.mem_write(0x2808E574, bytes.fromhex("637fa37706b070bd"))
+    for w, seen in ((0x2818ADF4, 0), (0x2818ADF4 + 0x24 * 7, 0), (0x2818B39C, 0), (0x2818B3E4, 1)):
+        mu.mem_write(w + 0x1D, bytes([1, 0]))
+        mu.ctl_flush_tb()
+        f.call(lp.HOOKS["picture"][0], FB0, 0, w)
+        assert bytes(mu.mem_read(w + 0x1D, 2)) == bytes([1, seen]), (hex(w), bytes(mu.mem_read(w + 0x1D, 2)))
+    print("preset list widgets: placed as it shows, the title into the header and back, folders and arrow not drawn")
+
+
+def settings_screen(segs):
+    """Global Settings: a bar and six cards round what the stock drew, the chosen one purple, a picture's black filled."""
+    f = Floor(segs, True)
+    mu = f.mu
+    labels, pictures = 0x28188B10, 0x28188948
+    card, picked, edge, bar = 2 << 10 | 3 << 5 | 4, 5 << 10 | 3 << 5 | 7, 22 << 10 | 14 << 5 | 28, 2 << 10 | 2 << 5 | 3
+    mu.mem_write(0x281753B8, struct.pack("<I", 1))
+    for i in range(6):
+        mu.mem_write(labels + 0x30 * i + 0xC, struct.pack("<i", 158 if i < 3 else 283))
+        mu.mem_write(labels + 0x30 * i + 0x1C, struct.pack("<I", 0xFFFFFF if i == 1 else 0x666666))
+        mu.mem_write(pictures + 0x24 * i + 0xC, struct.pack("<4i", 199 + 201 * (i % 3), 124 if i < 3 else 249, 62, 34))
+    mu.mem_write(lp.VA + lp.OLD_SETTINGS_AT, struct.pack("<I", OLD | 1))
+    mu.mem_write(FB0, bytes(768000))
+    px = lambda x, y: struct.unpack("<H", mu.mem_read(FB0 + 2 * (y * 800 + x), 2))[0]
+    run = lambda: f.call(lp.VA + lp.SETTINGS_AT, FB0, 0, 0, count=60_000_000)
+    mu.mem_write(FB0 + 2 * (170 * 800 + 200), struct.pack("<H", 0x7FFF))      # lettering
+    assert run() == 0x77
+    assert (px(200, 170), px(360, 2), px(700, 60), px(700, 61)) == (0x7FFF, bar, bar, 0)
+    assert (px(110, 140), px(106, 140), px(105, 140), px(106, 90)) == (card, card, 0, 0)
+    assert (px(311, 140), px(307, 140), px(110, 262), px(512, 262)) == (picked, edge, card, card)
+    once = bytes(mu.mem_read(FB0, 768000))
+    run()
+    assert bytes(mu.mem_read(FB0, 768000)) == once
+    mu.mem_write(FB0 + 2 * (107 * 800 + 168), bytes(2 * 20))   # a picture drawn again on black
+    run()
+    assert px(170, 107) == card, "the black round a picture stayed"
+    for y in range(303, 313):                                   # the panel's title clearing its old place over a card
+        mu.mem_write(FB0 + 2 * (y * 800 + 50), bytes(2 * 136))
+    run()
+    assert px(120, 308) == card and px(110, 308) == card, "a card's lower corner stayed black"
+    assert px(60, 308) == 0, "painted outside the cards"
+    mu.mem_write(SP, struct.pack("<3I", 23, 0, 0))             # the stock clears a name before drawing it
+    f.call(lp.HOOKS["fill"][0], FB0, 345, 158, 110)
+    assert px(345, 158) == picked
+    mu.mem_write(labels + 0x30 + 0x1C, struct.pack("<I", 0x666666))
+    mu.mem_write(labels + 0x1C, struct.pack("<I", 0xFFFFFF))
+    run()
+    assert (px(110, 140), px(311, 140)) == (picked, card)
+    print("settings: a title bar and a card for each category, the chosen one purple")
+
+
+def model_cards(segs):
+    """The model list: pills and cards by the widgets' style and colour, following the selection; the rows marked to be
+    drawn again just after it opens, not later."""
+    f = Floor(segs, True)
+    mu = f.mu
+    cats, types, models = 0x281897CC, 0x28189C14, 0x28189FF4
+    card, rail = 2 << 10 | 3 << 5 | 4, 5 << 10 | 5 << 5 | 7
+    yellow, orange = 0xEAD82F, 0xF5911E
+    tint = lambda c: ((c >> 19) // 6 + 1) << 10 | ((c >> 11 & 31) // 6 + 1) << 5 | (c >> 3 & 31) // 6 + 2
+    full = lambda c: ((c >> 19) << 10 | (c >> 11 & 31) << 5 | (c >> 3 & 31)) ^ 1
+    mu.mem_write(0x28175358, struct.pack("<I", 1))
+    surfaces = []
+    for i in range(8):
+        for n, base in enumerate((cats, types, models)):
+            w = base + 0x30 * i
+            shown = n != 1 or i < 3
+            style = 1 if (n, i) in ((0, 3), (1, 0), (2, 2)) else 3
+            colour = orange if (n, i) == (0, 2) else yellow if (n, i) == (0, 3) else 0xFFFFFF
+            surf = 0x28500000 + 0x40 * (3 * i + n)
+            surfaces.append((surf, shown))
+            mu.mem_write(w + 0x18, bytes([style]))
+            mu.mem_write(w + 0x1C, struct.pack("<I", colour))
+            mu.mem_write(w + 0x2A, bytes([shown]))
+            mu.mem_write(w + 0x2C, struct.pack("<I", surf))
+    mu.mem_write(lp.VA + lp.OLD_MODELS_AT, struct.pack("<I", OLD | 1))
+    def run():
+        assert f.call(lp.VA + lp.MODELS_AT, FB0, 0, 0, count=60_000_000) == 0x77
+
+    mu.mem_write(FB0, bytes(768000))
+    px = lambda x, y: struct.unpack("<H", mu.mem_read(FB0 + 2 * (y * 800 + x), 2))[0]
+    mu.mem_write(FB0 + 2 * (150 * 800 + 100), struct.pack("<H", full(yellow) ^ 1))    # the category's name, its own colour
+    run()
+    assert (px(8, 160), px(4, 160), px(100, 150)) == (tint(yellow), full(yellow), full(yellow) ^ 1), "category pill"
+    assert (px(8, 121), px(4, 121)) == (0, 0), "an unchosen category got a pill"
+    assert (px(262, 43), px(255, 43), px(262, 82)) == (rail, 22 << 10 | 14 << 5 | 28, 0), "type pill"
+    assert (px(476, 43), px(472, 43), px(476, 121), px(472, 121)) == (card, card, tint(yellow), full(yellow))
+    once = bytes(mu.mem_read(FB0, 768000))
+    run()
+    assert bytes(mu.mem_read(FB0, 768000)) == once
+    mu.mem_write(FB0 + 2 * (143 * 800 + 222), bytes(2 * 12))   # the arrow drawn again on black
+    run()
+    assert px(223, 143) == tint(yellow)
+    for i, style in ((3, 3), (2, 1)):                          # the category moves up to Distortion
+        mu.mem_write(cats + 0x30 * i + 0x18, bytes([style]))
+    run()
+    assert (px(8, 160), px(4, 160), px(8, 121), px(4, 121)) == (0, 0, tint(orange), full(orange)), "pill did not move"
+    assert (px(476, 121), px(472, 121)) == (tint(orange), full(orange)), "the chosen model kept the old colour"
+    mu.mem_write(SP, struct.pack("<3I", 30, 0, 0))             # the stock clears a name before drawing it
+    f.call(lp.HOOKS["fill"][0], FB0, 483, 103, 150)
+    assert px(483, 103) == tint(orange)
+    row = FB0 + 2 * (310 * 800 + 50)
+    for y, h, kept in ((303, 86, True), (295, 30, False)):    # the title's clear over the lowest rows; a row's own clear
+        mu.mem_write(row, struct.pack("<H", 0x7FFF) * 100)
+        mu.mem_write(SP, struct.pack("<3I", h, 0, 0))
+        f.call(lp.HOOKS["fill"][0], FB0, 50, y, 100)
+        assert (px(60, 310) == 0x7FFF) == kept, (y, h, hex(px(60, 310)))
+    print("model list: category pill and model cards in the category's colour; the title's clear spares the rows")
+
+
+def settings_knobs(segs):
+    """Global Settings shown: the panel lifted there too, the categories higher, purple dials; hidden: all back."""
+    f = Floor(segs, True)
+    mu = f.mu
+    gs = 0x2818884C
+    for y, want in ((124, 110), (158, 144), (249, 230), (283, 264), (20, 20), (4, 4), (350, 350)):
+        f.call(lp.HOOKS["image"][0], gs + 0x100, 199, y)
+        assert f.word(gs + 0x110) == want, (y, f.word(gs + 0x110))
+    mu.mem_write(HOME_VIEW, struct.pack("<I", 1))
+    f.call(LAYOUT)
+    for k in (lp.OLD_HANDLER_AT, lp.OLD_GS_AT):
+        mu.mem_write(lp.VA + k, struct.pack("<I", OLD | 1))
+
+    def event(at, shown, home):
+        mu.mem_write(HOME_VIEW, struct.pack("<I", home))
+        mu.ctl_flush_tb()
+        assert f.call(lp.VA + at, 0, shown, HOME_VIEW) == 0x77
+
+    value = VALUES + 0xC
+    assert f.word(value) == 411
+    event(lp.HANDLER_AT, 0, 0)                                  # home hidden, then Settings shown
+    assert f.word(value) == 398
+    event(lp.GS_AT, 1, 0)
+    assert f.word(value) == 411 and f.word(lp.VA + lp.GS_ON_AT) == 1, "not lifted on Settings"
+    mu.mem_write(0x281753B8, struct.pack("<I", 1))
+    for i in range(6):
+        s = SLIDERS + 0x5C * i
+        mu.mem_write(s + 0x1C, struct.pack("<I", 0xB1B1B1))
+        mu.mem_write(s + 0x30, struct.pack("<f", 0.7))
+        mu.mem_write(s + 0x3D, b"\x01")
+    mu.mem_write(SCREEN0, b"\x00")
+    mu.mem_write(FB0, bytes(768000))
+    f.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000)
+    purple = (22 << 10 | 14 << 5 | 28) ^ 1
+    frame = struct.unpack("<384000H", mu.mem_read(FB0, 768000))
+    assert sum(p == purple for p in frame) > 500, "no purple dials on Settings"
+    event(lp.GS_AT, 0, 0)
+    assert f.word(value) == 398 and not f.word(lp.VA + lp.GS_ON_AT), "still lifted after Settings"
+    f.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000)
+    event(lp.GS_AT, 1, 0)                                       # and the other order: Settings shown before home hides
+    event(lp.HANDLER_AT, 0, 0)
+    assert f.word(value) == 411, "the home view's hide lowered Settings' panel"
+    event(lp.GS_AT, 0, 0)
+    event(lp.HANDLER_AT, 1, 1)
+    assert f.word(value) == 411
+    print("settings knobs: lifted panel and purple dials while shown, stock after; categories higher")
+
+
+def thumbnails(segs):
+    """The selected block's picture over the title's icon on the home screen; gone, with the icon asked for again, for a
+    block without one."""
+    f = Floor(segs, True)
+    mu = f.mu
+    icons, widget, surf = 0x29A00000, 0x281B899C, 0x281B8A2C
+    mu.mem_write(icons, struct.pack("<I2H", 0x49505848, 36, 800))
+    mu.mem_write(icons + 12, struct.pack("<2H", 4, 6))                      # four pictures of six sectors
+    mu.mem_write(icons + 144, b"\xff\xff" * 800)
+    mu.mem_write(icons + 144 + 2 * 12, struct.pack("<H", 2))
+    mu.mem_write(icons + 1912, struct.pack("<H", 380))
+    art = [(i * 7 + j * 131) & 0x7FFF for j in range(36) for i in range(36)]
+    mu.mem_write(icons + 5120 + 2 * 6 * 512, struct.pack("<1296H", *art))
+    mu.mem_write(widget + 0x1D, b"\x01")
+    mu.mem_write(widget + 0x20, struct.pack("<I", surf))
+    block = {"pid": 12}
+    marked = []
+
+    def stock(m, address, size, _):
+        if address == 0x28148CCC:
+            d = m.reg_read(UC_ARM_REG_R2)
+            m.mem_write(d, struct.pack("<I", block["pid"] << 8) + b"\x00")
+        if address == 0x2808EE28:
+            marked.append(m.reg_read(UC_ARM_REG_R0))
+        m.reg_write(UC_ARM_REG_R0, 0 if address != 0x2808EE28 else m.reg_read(UC_ARM_REG_R0))
+
+    for a in (0x281043E8, 0x28114A1C, 0x28148CCC):
+        mu.mem_write(a, bytes.fromhex("7047"))
+    for a in (0x281043E8, 0x28114A1C, 0x28148CCC, 0x2808EE28):
+        mu.hook_add(UC_HOOK_CODE, stock, begin=a, end=a + 1)
+    mu.mem_write(SCREEN0, b"\x01")
+    mu.mem_write(HOME_VIEW, struct.pack("<I", 1))
+    mu.mem_write(FB0, bytes(768000))
+
+    def run():
+        mu.ctl_flush_tb()
+        f.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000)
+        return [struct.unpack("<36H", mu.mem_read(FB0 + 2 * ((303 + j) * 800 + 8), 72)) for j in range(36)]
+
+    got = run()
+    assert [v for row in got for v in row] == art, "the picture is not drawn"
+    mu.mem_write(FB0 + 2 * (312 * 800 + 17), bytes(2 * 20))     # the stock draws its icon over it
+    assert [v for row in run() for v in row] == art, "not drawn again over the stock icon"
+    block["pid"] = 380                                          # a NAM block keeps the icon
+    assert not any(v for row in run() for v in row) and marked == [surf], (marked,)
+    marked.clear()
+    assert not any(v for row in run() for v in row) and not marked
+    block["pid"] = 12
+    run()
+    mu.mem_write(SCREEN0, b"\x00")                             # a menu: ours goes, the stock's pixel stays, icon asked for
+    mu.mem_write(FB0 + 2 * (305 * 800 + 10), struct.pack("<H", 0x7FFF))
+    marked.clear()
+    got = [v for row in run() for v in row]
+    assert got.count(0x7FFF) == 1 and sum(v != 0 for v in got) == 1 and marked == [surf], (sum(v != 0 for v in got), marked)
+    mu.mem_write(HOME_VIEW, struct.pack("<I", 0))
+    mu.mem_write(FB0, bytes(768000))
+    assert not any(v for row in run() for v in row), "drawn on another screen"
+    print("thumbnail: the block's picture beside its name, only on the home screen")
+
+
+def screens(segs):
+    """The home view hidden: every panel widget back where the stock puts it; shown: lifted again."""
+    stock, f = Floor(segs, False), Floor(segs, True)
+    stock.call(LAYOUT)
+    f.mu.mem_write(HOME_VIEW, struct.pack("<I", 1))
+    f.mu.mem_write(lp.VA + lp.OLD_HANDLER_AT, struct.pack("<I", OLD | 1))
+    f.call(LAYOUT)
+
+    def places(g):
+        b = bytes(g.mu.mem_read(PANEL_LO, PANEL_HI - PANEL_LO))
+        return list(struct.unpack(f"<{len(b) // 4}i", b))
+
+    at_stock, lifted = places(stock), places(f)
+    moved = [i for i, (a, b) in enumerate(zip(at_stock, lifted)) if a != b]
+    assert moved
+    slider, surf = SLIDERS + 0x5C, 0x281B9450                 # its surface, grown over two places
+    f.mu.mem_write(slider + 0x58, struct.pack("<I", surf))
+    f.mu.mem_write(surf, struct.pack("<8i", 118, 80, 6, 360, 118, 4, 6, 378))
+
+    def event(kind, shown):
+        f.mu.mem_write(HOME_VIEW, struct.pack("<I", shown))
+        f.mu.ctl_flush_tb()
+        assert f.call(lp.VA + lp.HANDLER_AT, kind, shown, HOME_VIEW) == 0x77, "the old handler's result was lost"
+
+    event(1, 0)                                                 # another event: nothing moves
+    assert all(places(f)[i] == lifted[i] for i in moved)
+    for turn in range(3):
+        event(0, 0)
+        now = places(f)
+        assert [now[i] for i in moved] == [at_stock[i] for i in moved], f"turn {turn}: not back to stock"
+        assert bytes(f.mu.mem_read(surf, 16)) == bytes(f.mu.mem_read(surf + 16, 16)), "surface not settled"
+        f.call(LAYOUT)                                          # a view built meanwhile gets the stock layout
+        assert [places(f)[i] for i in moved] == [at_stock[i] for i in moved], "lifted while home is hidden"
+        event(0, 1)
+        now = places(f)
+        assert [now[i] for i in moved] == [lifted[i] for i in moved], f"turn {turn}: not lifted again"
+    print(f"screens: {len(moved)} positions go back to stock when home is hidden and lift again when shown")
+
+
+def setters(segs):
+    """Each hooked setter on a widget inside and outside the ranges."""
+    f = Floor(segs, True)
+    blocks = HOME_VIEW + 0x64
+    for y, want in ((90, 88), (162, 149), (234, 211), (306, 272), (198, 180), (30, 30), (400, 400)):
+        f.call(lp.HOOKS["image"][0], blocks, 103, y)
+        assert (f.word(blocks + 0xC), f.word(blocks + 0x10)) == (103, want), (y, f.word(blocks + 0x10))
+    line = HOME_VIEW + 0xD74
+    for top, high in ((90, 72), (162, 72), (234, 36), (90, 2)):
+        f.call(lp.HOOKS["rect"][0], line, 60, top)
+        f.call(lp.HOOKS["size"][0], line, 3, high)
+        y, h = f.word(line + 8), f.word(line + 0x10)
+        end = 88 + (top + high - 90) * 23 / 27
+        assert f.word(line + 4) == 60 and f.word(line + 0xC) == 3
+        assert (h == high) if high <= 6 else abs(y + h - end) <= 1, (top, high, y, h)
+    arrow = HOME_VIEW + 0x1908
+    f.call(lp.HOOKS["image"][0], arrow, 25, 186)
+    assert f.word(arrow + 0x10) == 163, f.word(arrow + 0x10)
+    other = 0x28300000
+    for name, at in (("text", 8), ("image", 0xC), ("rect", 4), ("size", 0xC), ("slider", 0)):
+        f.mu.mem_write(other, bytes(0x80))
+        f.call(lp.HOOKS[name][0], other, 5, 400)
+        assert (f.word(other + at), f.word(other + at + 4)) == (5, 400), name
+    # the stock copies the title row's y to the picture beside it: moved once, not twice
+    title, picture = 0x281B8AFC, 0x281B89E4
+    f.call(lp.HOOKS["text"][0], title, 25, 359)
+    f.mu.mem_write(0x281B8913, b"\x00")
+    f.call(0x280CCE6C)
+    assert (f.word(title + 0xC), f.word(picture + 0x10)) == (303, 303), (f.word(title + 0xC), f.word(picture + 0x10))
+    # and the top line's y to the page marker: the marker still goes back to stock off the home view
+    marker = 0x281B8930
+    f.call(lp.HOOKS["rect"][0], marker, 0, 300)
+    assert f.word(marker + 8) == 300, f.word(marker + 8)
+    f.mu.mem_write(HOME_VIEW, struct.pack("<I", 0))
+    f.mu.mem_write(lp.VA + lp.OLD_HANDLER_AT, struct.pack("<I", OLD | 1))
+    f.mu.ctl_flush_tb()
+    f.call(lp.VA + lp.HANDLER_AT, 0, 0, HOME_VIEW)
+    assert f.word(marker + 8) == 350, f"the page marker stayed at {f.word(marker + 8)}"
+    print("setters: home rows mapped, line ends follow, other widgets untouched, a copied title row moved once")
+
+
+def dials(segs, preview):
+    f = Floor(segs, True)
+    mu = f.mu
+    f.call(LAYOUT)
+    values = (0.25, 0.78, 0.45, 0.57, 0.0, 1.0)
+    for i, v in enumerate(values):
+        s = SLIDERS + 0x5C * i
+        mu.mem_write(s + 0x1C, struct.pack("<I", 0xFF9C18))
+        mu.mem_write(s + 0x30, struct.pack("<f", v))
+        mu.mem_write(s + 0x3D, b"\x01")
+    mu.mem_write(SCREEN0, b"\x01")
+    mu.mem_write(HOME_VIEW, struct.pack("<I", 1))
+    mu.mem_write(STATE60, b"\x00")
+    fill = struct.pack("<H", 0x1234) * (800 * 480)
+
+    def frame():
+        return list(struct.unpack("<384000H", mu.mem_read(FB0, 768000)))
+
+    mu.mem_write(FB0, fill)
+    assert f.call(lp.VA + lp.PRESENT_AT, FB0) == 0x77, "the old present did not run"
+    pix = frame()
+    boxes = [(64 + 134 * i - 36, 345) for i in range(6)]
+    for n, p in enumerate(pix):
+        if p != 0x1234:
+            x, y = n % 800, n // 800
+            assert any(bx <= x < bx + 72 and by <= y < by + 65 or bx - 26 <= x < bx + 98 and 366 <= y < 377
+                       for bx, by in boxes), f"drawn outside a dial at {x},{y}"
+    orange = ((31 << 10) | (19 << 5) | 3) ^ 1               # one step off the stock's colour
+    lit = [sum(pix[(by + j) * 800 + bx + i] == orange for j in range(72) for i in range(72)) for bx, by in boxes]
+    assert lit[4] < 20 < lit[0] < lit[2] < lit[3] < lit[1] < lit[5], lit
+    if preview:
+        from PIL import Image
+        im = Image.new("RGB", (800, 480))
+        im.putdata([((p >> 10 & 31) * 255 // 31, (p >> 5 & 31) * 255 // 31, (p & 31) * 255 // 31) if p != 0x1234
+                    else (0, 0, 0) for p in pix])
+        im.crop((0, 348, 800, 431)).resize((1600, 166), Image.NEAREST).save(preview)
+    again = [0]
+    h = mu.hook_add(UC_HOOK_CODE, lambda *_: again.__setitem__(0, again[0] + 1), begin=lp.VA, end=lp.VA + len(CODE))
+    mu.ctl_flush_tb()
+    f.call(lp.VA + lp.PRESENT_AT, FB0)                      # nothing changed: only looked at
+    mu.hook_del(h)
+    assert 0 < again[0] < 2000 and frame() == pix, f"redrawn when nothing changed ({again[0]} instructions)"
+    mid = (345 + 36) * 800 + boxes[1][0]
+    mu.mem_write(FB0 + 2 * mid, struct.pack("<H", 0x2108) * 72)     # the stock slider painted over one: drawn again
+    f.call(lp.VA + lp.PRESENT_AT, FB0)
+    assert frame() == pix, "not redrawn after the stock painted over it"
+    for rows in ((374,), (367, 368, 373, 374)):             # it clears two rows each side of its track, which showed
+        for row in rows:                                    # on the Floor as a black line across the dials
+            mu.mem_write(FB0 + 2 * (row * 800 + boxes[1][0] - 23), bytes(2 * 118))
+        f.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000)
+        assert frame() == pix, f"rows {rows} cleared by the stock and not drawn again"
+    # a changed value redraws only some rows: the result must equal a dial drawn whole, for small and large steps
+    import random
+    rng = random.Random(1)
+    fresh = Floor(segs, True)
+    for at, size in ((PANEL_LO, PANEL_HI - PANEL_LO), (SCREEN0, 1), (HOME_VIEW, 4), (STATE60, 1)):
+        fresh.mu.mem_write(at, bytes(mu.mem_read(at, size)))
+    now = 0.5
+    steps = [0.0, 0.004, 0.0, 1.0, 0.996, 1.0] + [None] * 150
+    for k, target in enumerate(steps):
+        if target is None:
+            target = min(1.0, max(0.0, now + rng.choice((-1, 1)) * rng.choice((0.004, 0.01, 0.04, 0.2, 0.7))))
+        now = target
+        for g in (f, fresh):
+            g.mu.mem_write(SLIDERS + 0x30, struct.pack("<f", now))
+        if k % 2:                                           # half of them with the stock slider repainting its track
+            for row in range(369, 373):
+                mu.mem_write(FB0 + 2 * (row * 800 + 6), struct.pack("<H", 0x39E7) * 119)
+        f.call(lp.VA + lp.PRESENT_AT, FB0)
+        fresh.mu.mem_write(FB0, fill)
+        fresh.mu.mem_write(lp.VA + 28, bytes(4))
+        fresh.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000)
+        bx, by = boxes[0]
+        for row in range(by, by + 72):
+            a = bytes(mu.mem_read(FB0 + 2 * (row * 800 + bx), 144))
+            b = bytes(fresh.mu.mem_read(FB0 + 2 * (row * 800 + bx), 144))
+            assert a == b, f"step {k} to {now}: row {row} differs from a whole drawing"
+    cost = [0]
+    mu.mem_write(SLIDERS + 0x30, struct.pack("<f", values[0]))
+    f.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000)
+    h = mu.hook_add(UC_HOOK_CODE, lambda *_: cost.__setitem__(0, cost[0] + 1))
+    mu.ctl_flush_tb()
+    mu.mem_write(SLIDERS + 0x30, struct.pack("<f", values[0] + 0.01))
+    f.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000)
+    mu.hook_del(h)
+    print(f"partial redraw equals a whole one over {len(steps)} steps; one small knob step: {cost[0]} instructions")
+    mu.mem_write(SLIDERS + 0x30, struct.pack("<f", values[0]))
+    f.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000)
+    pix = frame()
+    bx, by = boxes[2]                                       # a slider goes, the stock having painted over part of its
+    band, text = 0x39E7, bx + 5 + 800 * (by + 60)           # dial: all that is left of ours goes, the stock's stays
+    for row in range(369, 391):
+        mu.mem_write(FB0 + 2 * (row * 800 + bx), struct.pack("<H", band) * 72)
+    mu.mem_write(FB0 + 2 * text, struct.pack("<H", 0x7FFF))
+    mu.mem_write(SLIDERS + 0x5C * 2 + 0x3D, b"\x00")
+    f.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000)
+    after = frame()
+    for j in range(72):
+        for i in range(72):
+            at = (by + j) * 800 + bx + i
+            want = 0x7FFF if at == text else band if 369 <= by + j < 391 else 0 if j < 65 else 0x1234
+            assert after[at] == want, f"stale dial not wiped at {i},{j}: {after[at]:#x}"
+    mu.mem_write(SLIDERS + 0x5C * 2 + 0x3D, b"\x01")
+    for addr, value, band in ((SCREEN0, b"\x00", 0x39E7), (STATE60, b"\x01", 0x39E7), (SCREEN0, b"\x00", 0x7FFF),
+                              (SCREEN0, b"\x00", orange ^ 1)):  # also the stock's white and the dial's category colour
+        mu.mem_write(FB0, fill)                             # a menu paints over part of the panel only: no scrap of a
+        mu.mem_write(lp.VA + 28, bytes(4))                  # dial stays above its buttons
+        f.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000)
+        for row in range(372, 440):
+            mu.mem_write(FB0 + 2 * (row * 800), struct.pack("<H", band) * 800)
+        mu.mem_write(addr, value)
+        f.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000)
+        after = frame()
+        left = {after[(by + j) * 800 + bx + i] for bx, by in boxes for j in range(65) for i in range(72)}
+        assert left <= {0, band, 0x1234}, f"scraps of a dial on another screen: {sorted(left)[:6]}"
+        assert all(after[row * 800 + x] == band for row in range(372, 440) for x in range(800)), \
+            f"erased what the stock drew in {band:#x}"
+        mu.mem_write(addr, b"\x01" if addr == SCREEN0 else b"\x00")
+    for addr, value in ((SCREEN0, b"\x00"), (STATE60, b"\x01")):
+        mu.mem_write(addr, value)
+        mu.mem_write(FB0, fill)
+        f.call(lp.VA + lp.PRESENT_AT, FB0)
+        assert bytes(mu.mem_read(FB0, 768000)) == fill, "drawn on another screen"
+        mu.mem_write(addr, b"\x01" if addr == SCREEN0 else b"\x00")
+    count = [0]
+    g = Floor(segs, True)                       # a fresh machine: a hook added after code ran misses translated blocks
+    for at, size in ((PANEL_LO, PANEL_HI - PANEL_LO), (SCREEN0, 1), (HOME_VIEW, 4), (STATE60, 1)):
+        g.mu.mem_write(at, bytes(mu.mem_read(at, size)))
+    for i in range(6):
+        g.mu.mem_write(SLIDERS + 0x5C * i + 0x3D, b"\x01")
+    g.mu.hook_add(UC_HOOK_CODE, lambda *_: count.__setitem__(0, count[0] + 1))
+    g.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000)
+    assert count[0] > 6 * 72 * 65, count[0]
+    print(f"dials: drawn only in their boxes, wiped when gone, none on other screens; "
+          f"{count[0]} instructions for six (time on the Floor not measured)")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    segs = list(segments(sys.argv[1]))
+    panel_layout(segs)
+    setters(segs)
+    screens(segs)
+    colours(segs)
+    cards(segs)
+    corners(segs)
+    preset_cards(segs)
+    preset_widgets(segs)
+    settings_screen(segs)
+    model_cards(segs)
+    settings_knobs(segs)
+    thumbnails(segs)
+    dials(segs, sys.argv[2] if len(sys.argv) > 2 else None)
+    print("OK")

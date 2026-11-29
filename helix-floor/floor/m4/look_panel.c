@@ -1,0 +1,1061 @@
+/* look_panel.c - Look A, stage 4: knob dials, a taller knob panel and closer signal chain rows (prototype, not yet run
+ * on a Floor).
+ *
+ * Positions: each of five stock widget setters is to start with `ldr.w pc, [pc]; .word <our branch>` over its first 8
+ * bytes. A hook changes the y (or, for a line's size, the height) it was given, runs the displaced instructions and goes
+ * on in the stock setter. Which widget it is decides the change:
+ *   - the six knob sliders at y 425 go to SLIDER_Y, inside their dial's box (the dial covers them);
+ *   - the six value texts at y 398 go to VALUE_Y, under the dials; the names stay at 457;
+ *   - the title row (category and model texts, their pictures) moves up by TITLE_LIFT, clear of the dials;
+ *   - every other panel widget at y 340..440 moves up by LIFT;
+ *   - home view widgets at y 62..339 (blocks, path lines, joins) are mapped onto closer rows: 90 -> 88, 306 -> 286.
+ * Not covered: a stock routine that reads a moved widget's position back and sets another from it moves that one twice.
+ *
+ * Other screens (preset list, model list, Global Settings...) use the same panel widgets and reach down to row 345, so
+ * the panel is lifted only while the home view is shown. The hooks keep each panel widget's stock y; the home view's
+ * show / hide handler (its layer node's pointer, changed at install to lp_handler) flips LIFTED and sets them all again.
+ *
+ * Colours: every stock line, box and clear is one rectangle routine (r3 width; on the stack height, 24-bit colour,
+ * anchor). Its greys become HX Edit Unbound's: separators dark, path lines soft, slider tracks dark with a purple fill
+ * and thumb, the white page marker purple. Black and category colours stay.
+ *
+ * The paths' rounded corners are small stock pictures: their greys are brought to the lines' colour as they are drawn.
+ * In move mode the lifted block's 68-row picture reaches, on the closer rows, over the line below it: before a frame is
+ * shown, that line is drawn on where it shows on both sides of the picture.
+ *
+ * Buttons: the six menu buttons over the knobs are 128 x 85 pictures (grey, label and icon in them). After the stock
+ * has drawn one, its greys become a dark rounded card with a border; white stays, the greys between follow.
+ *
+ * Preset list: a header bar, the setlists in a narrow rail and the eight presets in two columns of four cards, number
+ * over name. The stock places those widgets once: lp_pl, in the list's show / hide handler pointer, sets them again as
+ * the list shows, and moves the knob panel's title (setlist and current preset) into the header while it is shown
+ * (PL_ON). The folder icons and the setlist arrow are drawn as hidden. The selected preset's card (its name widget in
+ * the bold style) is purple, the selected setlist gets a pill. lp_presets stands in the list's layer node for its
+ * paint, runs it, then colours what is still black or an old card colour; the rectangle hook gives the stock's clears
+ * inside a card the card's colour, so text drawn later sits on it.
+ *
+ * Global Settings: a dark title bar, and a card behind each of the six categories, the chosen one (its label widget
+ * white) purple; lp_settings stands in that view's layer node the same way.
+ *
+ * Model list: the chosen category (its name widget in the bold style) gets a pill in its colour, the chosen type a plain
+ * pill, every model a card, the chosen one in the category's colour (lp_models, in that view's layer node). The knob
+ * panel's title, moved back to its stock place as the list opens, clears from its old place down over the lowest rows
+ * after they are drawn: the rectangle hook starts that clear under them.
+ *
+ * Global Settings also gets the lifted panel with purple dials (lp_gs in its layer node's show / hide handler pointer,
+ * GS_ON); its categories sit higher to clear it.
+ *
+ * On the home screen the selected block's picture (the installed build's block pictures, as on its tile) is drawn over
+ * the title's category icon. A NAM block, or one without a picture, keeps the icon.
+ *
+ * Dials: lp_present runs before the stock frame present and draws a dial for each shown slider (its value and bright
+ * colour), only on the home screen. A frame holding a dial whose slider is gone has
+ * its leftover pixels wiped black.
+ *
+ * Linked at VA: +0 .. +16 the five hooks' branches, +20 the present's, +24 the old present (set at install), +28 bits:
+ * which dials each frame buffer holds, +32 / +36 the last and longest drawing time (10 us a tick), +40 the handler's
+ * branch, +44 the old handler (set at install), +48 LIFTED: 1 while the home view is shown, +52 the rectangle's, +56 the picture's, +60 the preset list paint's, +64 the old one (set at install), +68 / +72 the same for Global Settings, +76 / +80 for the model
+ * list, +84 / +88 for Global Settings' show / hide handler, +92 GS_ON: 1 while it is shown, +96 / +100 the preset
+ * list's show / hide handler and the old one, +104 PL_ON: 1 while it is shown. */
+#include "look_dial.h"
+
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned int u32;
+
+#define R8(a) (*(volatile u8 *)(a))
+#define R32(a) (*(volatile u32 *)(a))
+
+#define HOME_VIEW 0x2818c21cu
+#define HOME_SIZE 0x16c0u               /* the title widgets start here */
+#define ARROW (HOME_VIEW + 0x1908u)     /* path 2's input hook arrow: a picture 48 above its row */
+#define SCREEN0 0x281737d8u             /* bit 0: the home screen is the active one */
+#define STATE60 0x281852b4u             /* 1 in the Action menu / move mode */
+#define PANEL_LO 0x281b8900u
+#define PANEL_HI 0x281b97c0u
+#define TITLE_PICTURES 0x281b899cu      /* four image widgets, 0x24 apart */
+#define TITLE_TEXTS 0x281b8accu         /* three text widgets, 0x30 apart */
+#define VALUES 0x281b8ff0u              /* six text widgets, 0x30 apart */
+#define SLIDERS 0x281b9200u             /* six slider widgets, 0x5c apart: +4 y, +0x1c colour, +0x30 value, +0x3d shown */
+#define FB0 0x285a3f50u
+#define FB_SIZE 0xbb800u
+#define TICK ((u32 (*)(void))0x28156c79)
+
+#define DRAWN R32(VA + 28)
+#define LAST_TICKS R32(VA + 32)
+#define MAX_TICKS R32(VA + 36)
+#define LIFTED R32(VA + 48)
+#define GS_ON R32(VA + 92)
+#define PL_ON R32(VA + 104)
+#define PL_TITLE_LIFT 354               /* the title row from y 359 into the preset list's header */
+#define SETTINGS_NODE 0x281753b8u       /* Global Settings' layer node: +0 bit 0 shown */
+#define C5(r, g, b) ((r) << 10 | (g) << 5 | (b))
+#define GS_VIEW 0x2818884cu             /* Global Settings' widgets, to the model list's view */
+#define GS_SIZE 0x66cu
+
+#define LIFT 24
+#define TOP_LIFT 50                     /* the panel's top line (stock y 350) and the gain meter beside the title */
+#define TOP_BELOW 380
+#define TITLE_LIFT 56
+#define TITLE_STOCK 359
+#define TOP_RECTS 0x281b8914u           /* the panel's top line and its page marker, two rect widgets 0x1c apart */
+#define TOP_STOCK 350
+#define VALUE_Y 411                     /* menus use the same widgets with two-line names from 434: end above them */
+#define SLIDER_Y 369                    /* the stock slider clears 40 rows from here: all above the values */
+#define DIAL_Y 345
+#define DIAL_ROWS 65                    /* a dial's lit rows (it is open at the bottom): the value starts right under */
+#define DIAL_X(i) (64 + 134 * (i) - DIAL / 2)           /* even: rows are stored a word at a time */
+#define STRIP 26                        /* the track is 119 wide: this much shows each side */
+#define TRACK_FIRST (-3)                /* the rows, from SLIDER_Y, the stock slider paints or clears: the track (0..3), */
+#define TRACK_LAST 7                    /* two black rows each side of it and the controller marks */
+
+__attribute__((naked, section(".text.entry"))) void entry(void)
+{
+    __asm__("b.w hook_text\n b.w hook_image\n b.w hook_rect\n b.w hook_size\n b.w hook_slider\n b.w lp_present\n"
+            " .word 0\n .word 0\n .word 0\n .word 0\n b.w lp_handler\n .word 0\n .word 1\n b.w hook_fill\n b.w lp_picture\n b.w lp_presets\n .word 0\n b.w lp_settings\n .word 0\n b.w lp_models\n .word 0\n b.w lp_gs\n .word 0\n .word 0\n"
+            " b.w lp_pl\n .word 0\n .word 0\n");
+}
+
+/* the home view's rows 90, 162, 234, 306 (72 apart) -> 88, 149, 211, 272. The first stays at 88 or lower: the header
+ * module draws a block's tile only from row 64 */
+static int row(int y) { return 88 + ((y - 90) * 23 + (y >= 90 ? 13 : -13)) / 27; }
+static int unrow(int y) { return 90 + ((y - 88) * 27 + (y >= 88 ? 11 : -11)) / 23; }
+static int in_home(u32 w) { return w - HOME_VIEW < HOME_SIZE; }
+
+enum { TEXT, SLIDER, IMAGE, RECT };            /* a panel widget's kind: its setter, where it keeps x and its surface */
+static const u32 SETTER[4] = { 0x2808e009, 0x2808db29, 0x2808e679, 0x2808eab5 };
+static const u8 X_AT[4] = { 8, 0, 0xc, 4 }, SURFACE_AT[4] = { 0x2c, 0x58, 0x20, 0x18 };
+
+#define KNOWN 64
+/* a panel widget a word: bits 0..15 its offset from PANEL_LO, 16..29 its stock y, 30..31 its kind; 0 none */
+static u32 known[KNOWN] __attribute__((section(".data"))) = { 0 };
+
+/* keep (or, kind < 0, drop) panel widget w's stock y */
+static void note(u32 w, int y, int kind)
+{
+    u32 at = w - PANEL_LO;
+    int free = -1;
+    for (int k = 0; k < KNOWN; k++) {
+        if (known[k] && (known[k] & 0xffff) == at) {
+            free = k;
+            break;
+        }
+        if (!known[k] && free < 0)
+            free = k;
+    }
+    if (free < 0)
+        return;
+    if (kind >= 0)
+        known[free] = at | (u32)y << 16 | (u32)kind << 30;
+    else if (known[free])
+        known[free] = 0;
+}
+
+__attribute__((used)) static int move_y(u32 w, int y, int kind)
+{
+    if (w == ARROW)
+        return row(y + 48) - 48;
+    if (in_home(w))
+        return y >= 62 && y < 340 ? row(y) : y;
+    if (w - GS_VIEW < GS_SIZE)          /* the six categories' pictures and names: both rows up, clear of the panel */
+        return y >= 90 && y < 290 ? y - (y < 200 ? 14 : 19) : y;
+    if (w - PANEL_LO >= PANEL_HI - PANEL_LO)
+        return y;
+    int title = w - TITLE_PICTURES < 4 * 0x24 || w - TITLE_TEXTS < 3 * 0x30;
+    if (title && y == TITLE_STOCK - TITLE_LIFT) /* the stock copied a lifted title row's y */
+        y = TITLE_STOCK;
+    if (title && y >= 0 && y < 100)             /* or a header title row's */
+        y += PL_TITLE_LIFT;
+    if (kind == RECT && w - TOP_RECTS < 2 * 0x1c && y == TOP_STOCK - TOP_LIFT)  /* likewise the top line's */
+        y = TOP_STOCK;
+    if (y < 340 || y > 440) {
+        note(w, 0, -1);
+        return y;
+    }
+    note(w, y, kind);
+    if (title && PL_ON)
+        return y - PL_TITLE_LIFT;
+    if (!LIFTED)
+        return y;
+    if (kind == SLIDER && w - SLIDERS < 6 * 0x5c && y == 425)
+        return SLIDER_Y;
+    if (w - VALUES < 6 * 0x30 && y == 398)
+        return VALUE_Y;
+    if (title)
+        return y - TITLE_LIFT;
+    return y - (y < TOP_BELOW ? TOP_LIFT : LIFT);
+}
+
+/* a line's height on the closer rows; thin (horizontal) lines keep theirs. w: the rect widget (+8 its moved y) */
+__attribute__((used)) static int move_h(u32 w, int h)
+{
+    if (!in_home(w) || h <= 6)
+        return h;
+    int top = (int)R32(w + 8);
+    if (top < 60 || top >= 340)
+        return h;
+    return row(unrow(top) + h) - top;
+}
+
+/* r0 widget, r1 x, r2 y: change r2, then the setter's own first instructions and on past our 8 bytes */
+#define HOOK(name, kind, sub, add, back)                                                                            \
+    __attribute__((naked, used)) void name(void)                                                                      \
+    {                                                                                                                 \
+        __asm__("push {r0, r1, r3, lr}\n mov r1, r2\n movs r2, #" #kind "\n bl move_y\n mov r2, r0\n"               \
+                " pop.w {r0, r1, r3, lr}\n push {r4, r5, lr}\n mov r4, r0\n sub sp, #" #sub "\n " add "\n"            \
+                " ldr.w pc, 1f\n .p2align 2\n 1: .word " #back "\n");                                                 \
+    }
+
+HOOK(hook_text, 0, 0x1c, "add r5, sp, #0x10", 0x2808e011)
+HOOK(hook_image, 2, 0x1c, "add r5, sp, #0x10", 0x2808e681)
+HOOK(hook_rect, 3, 0x1c, "add r5, sp, #0x10", 0x2808eabd)
+HOOK(hook_slider, 1, 0xc, "mov r5, sp", 0x2808db31)
+
+__attribute__((naked, used)) void hook_size(void)   /* r1 width, r2 height */
+{
+    __asm__("push {r0, r1, r3, lr}\n mov r1, r2\n bl move_h\n mov r2, r0\n pop.w {r0, r1, r3, lr}\n"
+            " push {r4, r5, lr}\n mov r4, r0\n sub sp, #0x1c\n add r5, sp, #0x10\n ldr.w pc, 1f\n .p2align 2\n"
+            " 1: .word 0x2808eb2d\n");
+}
+
+/* a widget set through its stock setter (the hooks may move it on). Its surface keeps the area it repaints (twice: w, h,
+ * x, y), which the setter grows over the old place and the new, and the next paint would wipe all of it: set it to the
+ * area it had, moved as far as the widget */
+static void set(u32 w, int kind, u32 x, int y)
+{
+    u32 s = R32(w + SURFACE_AT[kind]), at = w + X_AT[kind], area[4];
+    if (s && !(w < s && s <= w + 0x400))        /* not such a widget: a setter would write to a wild address */
+        return;
+    for (int i = 0; i < 4; i++)
+        area[i] = s ? R32(s + 16 + 4 * i) : 0;
+    u32 ox = R32(at), oy = R32(at + 4);
+    ((void (*)(u32, u32, int))SETTER[kind])(w, x, y);
+    area[2] += R32(at) - ox;
+    area[3] += R32(at + 4) - oy;
+    if (s && area[0] <= 800 && area[1] <= 480 && area[2] < 800 && area[3] < 480)
+        for (int i = 0; i < 4; i++)
+            R32(s + 4 * i) = R32(s + 16 + 4 * i) = area[i];
+}
+
+/* every panel widget set again from its stock y, so the hooks place it for LIFTED and PL_ON now */
+static void replace(void)
+{
+    ((void (*)(void))0x2808ee39)();             /* the UI's lock for the whole move (recursive: the setters take it too): */
+    for (int k = 0; k < KNOWN; k++) {           /* no paint comes between a setter and its area being set right */
+        u32 e = known[k], w = PANEL_LO + (e & 0xffff), kind = e >> 30;
+        if (e)
+            set(w, (int)kind, R32(w + X_AT[kind]), (int)(e >> 16 & 0x3fff));
+    }
+    ((void (*)(void))0x2808ee45)();
+}
+
+/* in place of the home view's handler (event 0: being shown or hidden), which it calls. The panel goes back to stock
+ * before a hide, so that its old places are cleared before the next screen paints (not over the model list), and is
+ * lifted after a show */
+__attribute__((used)) static u32 lp_handler(u32 event, u32 shown, u32 view)
+{
+    if (!event && !shown && LIFTED && !GS_ON) {
+        LIFTED = 0;
+        replace();
+    }
+    u32 result = ((u32 (*)(u32, u32, u32))R32(VA + 44))(event, shown, view);
+    u32 on = R32(HOME_VIEW) == 1 || GS_ON;
+    if (!event && on != LIFTED) {
+        LIFTED = on;
+        replace();
+    }
+    return result;
+}
+
+/* in place of Global Settings' show / hide handler, which it calls: the panel is lifted there too */
+__attribute__((used)) static u32 lp_gs(u32 event, u32 shown, u32 view)
+{
+    u32 result = ((u32 (*)(u32, u32, u32))R32(VA + 88))(event, shown, view);
+    if (!event) {
+        GS_ON = shown != 0;
+        u32 on = GS_ON || R32(HOME_VIEW) == 1;
+        if (on != LIFTED) {
+            LIFTED = on;
+            replace();
+        }
+    }
+    return result;
+}
+
+#define ACCENT 0xb072e0u                /* Unbound's purple */
+#define SEPARATOR 0x262932u
+
+__attribute__((used)) static u32 recolour(u32 w, u32 h, u32 colour)
+{
+    int line = w <= 2 || h <= 2;
+    switch (colour) {
+    case 0xb1b1b1: return line ? SEPARATOR : ACCENT;    /* else a slider's thumb */
+    case 0x979797: return line ? SEPARATOR : colour;
+    case 0x6b6b6b: return line && w == 800 ? SEPARATOR : 0x6a4690;      /* else a slider's filled part */
+    case 0x4d4d4d: return 0x2b2e37;                     /* a slider's track */
+    case 0x808080: return 0x4a4e59;                     /* the signal paths */
+    case 0xffffff: return line && w >= 100 ? ACCENT : colour;           /* the page marker */
+    }
+    return colour;
+}
+
+#define PRESETS_NODE 0x28175370u        /* the preset list's layer node: +0 bit 0 shown */
+#define SET_ROWS 0x2818b6f0u            /* the eight setlist name widgets, 0x30 apart: +0x18 style, 1 bold */
+#define PRESET_ROWS 0x2818bdb8u         /* the eight preset name widgets, likewise */
+#define BOLD 1
+#define C888(c) ((u32)(((c) >> 10 & 31) << 19 | ((c) >> 5 & 31) << 11 | ((c) & 31) << 3))
+#define CARD C5(2, 3, 4)                /* HX Edit Unbound's cards */
+#define CHOSEN C5(5, 3, 7)              /* the selected preset's */
+#define CHOSEN_EDGE C5(22, 14, 28)      /* its purple border */
+#define RAIL C5(5, 5, 7)                /* the selected setlist's pill */
+
+#define PL_BAR 40                       /* the header's rows */
+#define SET_NUMBERS 0x2818b0acu         /* the setlists' numbers, 0x30 apart like their names */
+#define PRESET_NUMBERS 0x2818ba20u
+#define PL_ICONS 0x2818adf4u            /* the eight folder pictures, 0x24 apart */
+#define PL_ARROW 0x2818b39cu            /* the selected setlist's arrow, then the scroll arrows up and down */
+#define PL_UP 0x2818b3e4u
+#define PL_DOWN 0x2818b408u
+#define PL_LINE 0x2818c0e0u             /* the upright line between setlists and presets, a rect widget */
+
+/* row i of side 0 (setlists) or 1 (presets, two columns of four): its card's box */
+static void box_of(int side, int i, int *x, int *y, int *w, int *h)
+{
+    *x = side ? 236 + 282 * (i >> 2) : 4;
+    *y = side ? 54 + 70 * (i & 3) : 52 + 36 * i;
+    *w = side ? 278 : 224;
+    *h = side ? 62 : 32;
+}
+
+/* the list's widgets into the rail and the cards (the stock places them as it builds the view) */
+static void place_presets(void)
+{
+    ((void (*)(void))0x2808ee39)();
+    for (int i = 0; i < 8; i++) {
+        int x, y, w, h;
+        box_of(0, i, &x, &y, &w, &h);
+        set(SET_NUMBERS + 0x30 * i, TEXT, 206, y + 1);
+        set(SET_ROWS + 0x30 * i, TEXT, 16, y + 1);
+        box_of(1, i, &x, &y, &w, &h);
+        set(PRESET_NUMBERS + 0x30 * i, TEXT, (u32)x + 14, y + 3);
+        set(PRESET_ROWS + 0x30 * i, TEXT, (u32)x + 14, y + 29);
+    }
+    set(PL_UP, IMAGE, 506, 41);
+    set(PL_DOWN, IMAGE, 506, 330);
+    set(PL_LINE, RECT, 232, PL_BAR);
+    ((void (*)(u32, int, int))0x2808eb25)(PL_LINE, 1, 350 - PL_BAR);
+    ((void (*)(void))0x2808ee45)();
+}
+
+static int chosen(int side, int i) { return R8((side ? PRESET_ROWS : SET_ROWS) + 0x30 * i + 0x18) == BOLD; }
+static u16 ground(int side, int i) { return side ? chosen(1, i) ? CHOSEN : CARD : chosen(0, i) ? RAIL : 0; }
+
+#define LABELS 0x28188b10u              /* its six category names, 0x30 apart: +0x1c colour, white for the chosen */
+#define PICTURES 0x28188948u            /* their pictures, 0x24 apart: +0xc centre x, +0x10 centre y, +0x14 w, +0x18 h */
+#define TOPBAR C5(2, 2, 3)
+#define BAR_ROWS 61
+
+/* category i's card */
+static void tab_box(int i, int *x, int *y)
+{
+    *x = 199 - 93 + 201 * (i % 3);
+    *y = (int)R32(LABELS + 0x30 * i + 0xc) - 70;        /* its name's y: 144 / 264 with the panel's knobs there */
+}
+
+static u16 tab_ground(int i) { return R32(LABELS + 0x30 * i + 0x1c) == 0xffffff ? CHOSEN : CARD; }
+
+#define MODELS_NODE 0x28175358u         /* the model list's layer node */
+#define CATEGORIES 0x281897ccu          /* its text widgets, eight rows 0x30 apart: +0x18 style (1 chosen), +0x1c colour, */
+#define TYPES 0x28189c14u               /* +0x2a shown, +0x2c surface */
+#define MODELS 0x28189ff4u
+
+static u16 tint[8] __attribute__((section(".data"))) = { 0 };   /* each category's dim and full colour, as last read */
+static u16 edge_of[8] __attribute__((section(".data"))) = { 0 };
+
+static void colours(void)
+{
+    for (int i = 0; i < 8; i++) {
+        u32 c = R32(CATEGORIES + 0x30 * i + 0x1c);
+        int r = c >> 19 & 31, g = c >> 11 & 31, b = c >> 3 & 31;
+        tint[i] = (u16)(C5(r / 6 + 1, g / 6 + 1, b / 6 + 2));
+        edge_of[i] = (u16)(C5(r, g, b) ^ 1);    /* a step off the letters' colour, so cards never take letters for edge */
+    }
+}
+
+static int category(void)
+{
+    for (int i = 0; i < 8; i++)
+        if (R8(CATEGORIES + 0x30 * i + 0x18) == BOLD)
+            return i;
+    return 0;
+}
+
+/* the model list's column side (0 categories, 1 types, 2 models) */
+static void column(int side, int *x, int *w)
+{
+    *x = side == 0 ? 4 : side == 1 ? 252 : 472;
+    *w = side == 0 ? 240 : side == 1 ? 208 : 324;
+}
+
+/* row i of column side: its colour (0: none) and its edge's */
+static u16 model_ground(int side, int i, u16 *edge)
+{
+    u32 widget = (side == 0 ? CATEGORIES : side == 1 ? TYPES : MODELS) + 0x30 * i;
+    int sel = R8(widget + 0x18) == BOLD, cat = category();
+    u16 c = 0;
+    if (R8(widget + 0x2a) == 1)
+        c = side == 1 ? (sel ? RAIL : 0) : sel ? tint[cat] : side == 2 ? CARD : 0;
+    *edge = sel && c && side != 1 ? edge_of[cat] : c;
+    return c;
+}
+
+static int inside(int x, int y, u32 w, u32 h, int bx, int by, int bw, int bh)
+{
+    return x >= bx && x + (int)w <= bx + bw && y >= by && y + (int)h <= by + bh;
+}
+
+/* regs: the rectangle routine's saved r0..r3, r4, lr, then its stack: height, colour, anchor */
+__attribute__((used)) static void fill(u32 *regs)
+{
+    u32 w = regs[3], h = regs[6], colour = regs[7];
+    if (!colour && !(u8)regs[8]) {
+        int x = (int)regs[1], y = (int)regs[2], bx, by, bw;
+        if (R32(PRESETS_NODE) & 1) {
+            if (inside(x, y, w, h, 0, 0, 800, PL_BAR))
+                regs[7] = C888(TOPBAR);
+            for (int i = 0; i < 8; i++)
+                for (int side = 0; side < 2; side++) {
+                    int bh;
+                    box_of(side, i, &bx, &by, &bw, &bh);
+                    if (inside(x, y, w, h, bx + 2, by + 1, bw - 4, bh - 2))
+                        regs[7] = C888(ground(side, i));
+                }
+        }
+        if (R32(MODELS_NODE) & 1) {
+            /* the knob panel's title clearing from its lifted place down to its stock one, after the lowest rows are
+             * drawn: start it under them */
+            if (y >= 300 && y < 340 && y + (int)h > 346 && x < 252) {
+                regs[2] = 346;
+                regs[6] = (u32)(y + (int)h - 346);
+                return;
+            }
+            colours();
+            for (int i = 0; i < 8; i++)
+                for (int side = 0; side < 3; side++) {
+                    u16 e;
+                    column(side, &bx, &bw);
+                    if (inside(x, y, w, h, bx + 2, 23 + 39 * i, bw - 4, 34))
+                        regs[7] = C888(model_ground(side, i, &e));
+                }
+        }
+        if (R32(SETTINGS_NODE) & 1) {
+            if (inside(x, y, w, h, 0, 0, 800, BAR_ROWS))
+                regs[7] = C888(TOPBAR);
+            for (int i = 0; i < 6; i++) {
+                tab_box(i, &bx, &by);
+                if (inside(x, y, w, h, bx + 2, by + 2, 182, 94))
+                    regs[7] = C888(tab_ground(i));
+            }
+        }
+        return;
+    }
+    regs[7] = recolour(w, h, colour);
+}
+
+__attribute__((naked, used)) void hook_fill(void)
+{
+    __asm__("push {r0, r1, r2, r3, r4, lr}\n mov r0, sp\n bl fill\n pop.w {r0, r1, r2, r3, r4, lr}\n sub sp, #8\n"
+            " push.w {r4, r5, r6, r7, r8, sb, sl, lr}\n sub sp, #8\n ldr.w pc, 1f\n .p2align 2\n 1: .word 0x2808cfe1\n");
+}
+
+static int ours(u16 c, int border)
+{
+    if (!c || c == CARD || c == CHOSEN || c == CHOSEN_EDGE || c == RAIL || c == TOPBAR)
+        return 1;
+    for (int i = 0; i < 8; i++)
+        if (c == tint[i] || (border && c == edge_of[i]))
+            return 1;
+    return 0;
+}
+
+/* a card of colour c with a 2 px edge (radius 9), only where the frame is black or an old card colour; bar: the pill's
+ * purple bar at its left */
+static void rounded(u16 *fb, int x, int y, int w, int h, u16 c, u16 edge, int bar)
+{
+    volatile u16 *p = fb + y * 800 + x;
+    for (int j = 0; j < h; j++, p += 800)
+        for (int k = 0; k < w; k++) {
+            u16 v = p[k];
+            int cx = k < 9 ? 9 - k : k - (w - 10), cy = j < 9 ? 9 - j : j - (h - 10), out = c ? 0 : 1;
+            u16 to = c;
+            if (cx > 0 && cy > 0) {
+                int d2 = (2 * cx - 1) * (2 * cx - 1) + (2 * cy - 1) * (2 * cy - 1);
+                if (d2 > 324)
+                    out = 1;
+                else if (d2 > 230)
+                    to = edge;
+            } else if (k < 2 || j < 2 || k >= w - 2 || j >= h - 2) {
+                to = edge;
+            }
+            if (!ours(v, out || to != c || k < 2 || j < 2 || k >= w - 2 || j >= h - 2))
+                continue;
+            if (bar && k >= 3 && k < 7 && j >= 8 && j < h - 8)
+                to = CHOSEN_EDGE;
+            p[k] = out ? 0 : to;
+        }
+}
+
+/* a black pixel in n of a row: the stock draws every letter on a black box, which a card or the bar then fills */
+static int holes(const volatile u16 *p, int n)
+{
+    for (int k = 0; k < n; k++)
+        if (!p[k])
+            return 1;
+    return 0;
+}
+
+/* row i of side's card, unless it is there */
+static void row_card(u16 *fb, int side, int i)
+{
+    int x, y, w, h;
+    box_of(side, i, &x, &y, &w, &h);
+    u16 c = ground(side, i), edge = side && chosen(1, i) ? CHOSEN_EDGE : c;
+    volatile u16 *p = fb + y * 800 + x;
+    if (p[h / 2 * 800 + 2] != c || p[h / 2 * 800] != edge || p[2 * 800 + w / 2] != c ||
+        (c && (holes(p + (side ? 10 : 16) * 800 + 2, w - 4) || (side && holes(p + 44 * 800 + 2, w - 4)))))
+        rounded(fb, x, y, w, h, c, edge, !side && c);
+}
+
+/* rows 0..rows-1 where black: the title bar's colour */
+static void bar(u16 *fb, int rows)
+{
+    volatile u16 *p = fb;
+    for (int k = 0; k < rows * 800; k++)
+        if (!p[k])
+            p[k] = TOPBAR;
+}
+
+/* the title bar and the six category cards, each unless it is there: a card's corner pixel, its edge and its picture's
+ * corner (the stock draws the pictures on black) tell */
+static void settings_cards(u16 *fb)
+{
+    volatile u16 *top = fb;
+    if (top[2 * 800 + 360] != TOPBAR || top[58 * 800 + 700] != TOPBAR)
+        bar(fb, BAR_ROWS);
+    for (int i = 0; i < 6; i++) {
+        int x, y;
+        tab_box(i, &x, &y);
+        if (y < 40 || y > 380)
+            continue;
+        u16 c = tab_ground(i), edge = c == CHOSEN ? CHOSEN_EDGE : c;
+        u32 pic = PICTURES + 0x24 * i;
+        int px = (int)R32(pic + 0xc) - (int)R32(pic + 0x14) / 2, py = (int)R32(pic + 0x10) - (int)R32(pic + 0x18) / 2;
+        volatile u16 *p = fb + y * 800 + x;
+        int hole = px >= x && px < x + 186 && py >= y && py < y + 98 && !fb[py * 800 + px];
+        /* the knob panel, painted after this view, clears the title's old place over a card: its lower corners tell */
+        if (hole || p[50 * 800 + 4] != c || p[50 * 800] != edge || p[94 * 800 + 4] != c || p[94 * 800 + 181] != c)
+            rounded(fb, x, y, 186, 98, c, edge, 0);
+    }
+}
+
+__attribute__((used)) static u32 lp_settings(u32 frame, u32 b, u32 c, u32 d)
+{
+    u32 result = ((u32 (*)(u32, u32, u32, u32))R32(VA + 72))(frame, b, c, d);
+    if (frame == FB0 || frame == FB0 + FB_SIZE)
+        settings_cards((u16 *)frame);
+    return result;
+}
+
+/* the model list's paint, then its cards */
+__attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
+{
+    u32 result = ((u32 (*)(u32, u32, u32, u32))R32(VA + 80))(frame, b, c, d);
+    if (frame != FB0 && frame != FB0 + FB_SIZE)
+        return result;
+    colours();
+    for (int i = 0; i < 8; i++)
+        for (int side = 0; side < 3; side++) {
+            int x, w, y = 22 + 39 * i;
+            u16 e, col = model_ground(side, i, &e);
+            column(side, &x, &w);
+            volatile u16 *p = (u16 *)frame + y * 800 + x;
+            /* the list draws its category picture and its arrow on black: their corners tell */
+            int hole = col && side < 2 && (!p[4 * 800 + (side ? 189 : 219)] || (!side && !p[4 * 800 + 8]));
+            if (hole || p[18 * 800 + 3] != col || p[18 * 800] != e || p[2 * 800 + w / 2] != col)
+                rounded((u16 *)frame, x, y, w, 36, col, e, side == 1 && col);
+        }
+    return result;
+}
+
+/* the preset list's paint, then its cards */
+__attribute__((used)) static u32 lp_presets(u32 frame, u32 b, u32 c, u32 d)
+{
+    /* the pictures not drawn still erase their places, over rail and cards: shrink that to the frame's corner pixel */
+    for (u32 w = PL_ICONS; w <= PL_ARROW; w += w == PL_ICONS + 7 * 0x24 ? PL_ARROW - w : 0x24) {
+        u32 s = R32(w + 0x20);
+        if (w < s && s <= w + 0x400)
+            for (int i = 0; i < 8; i++)
+                R32(s + 4 * i) = (i & 3) < 2 ? 1 : (i & 3) == 2 ? 0 : 479;
+    }
+    u32 result = ((u32 (*)(u32, u32, u32, u32))R32(VA + 64))(frame, b, c, d);
+    if (frame != FB0 && frame != FB0 + FB_SIZE)
+        return result;
+    volatile u16 *top = (u16 *)frame;
+    /* the title's picture and texts are drawn on black over the header: two rows through them and a corner tell */
+    if (!top[2 * 800 + 4] || holes(top + 12 * 800, 800) || holes(top + 28 * 800, 800))
+        bar((u16 *)frame, PL_BAR);
+    for (int i = 0; i < 8; i++) {
+        row_card((u16 *)frame, 0, i);
+        row_card((u16 *)frame, 1, i);
+    }
+    return result;
+}
+
+/* in place of the preset list's show / hide handler, which it calls. The title goes back to the panel before a hide;
+ * as the list shows, its widgets are placed and the title moves up */
+__attribute__((used)) static u32 lp_pl(u32 event, u32 shown, u32 view)
+{
+    if (!event && !shown && PL_ON) {
+        PL_ON = 0;
+        replace();
+    }
+    if (!event && shown)                        /* first: the stock handler draws the lines as it shows the list */
+        place_presets();
+    u32 result = ((u32 (*)(u32, u32, u32))R32(VA + 100))(event, shown, view);
+    if (!event && shown) {
+        PL_ON = 1;
+        replace();
+    }
+    return result;
+}
+
+#define BUTTONS 0x281b8e28u             /* the six button picture widgets, 0x24 apart: +0xc x, +0x10 y, +0x14 w,
+                                         * +0x18 h, +0x1c anchor, +0x1d shown, +0x20 surface (+0x24 to be drawn) */
+#define GREY(l) ((u16)((l) << 10 | (l) << 5 | ((l) < 30 ? (l) + 2 : 31)))  /* no pure grey but white, none of the dial's */
+#define BORDER ((u16)(6 << 10 | 6 << 5 | 8))
+
+/* the button just drawn at (x, y) made a card. Doing it again changes nothing: it changes pure greys only */
+static void card(u16 *fb, int x, int y)
+{
+    int ground = fb[(y + 40) * 800 + x + 2] & 31;       /* 9 on a button that can be pressed, 4 on a dimmed one */
+    int on = ground > 6;
+    if (!ground || ground > 12)
+        return;                                         /* not the stock's button (drawn over, or a card already) */
+    for (int j = 0; j < 85; j++) {
+        volatile u16 *p = fb + (y + j) * 800 + x;
+        int base = on ? 5 - j / 43 : 3;
+        for (int i = 0; i < 128; i++) {
+            int v = p[i] & 31;
+            if (p[i] == (v << 10 | v << 5 | v)) {
+                int level = v >= ground ? base + (v - ground) * (31 - base) / (31 - ground) : base * v / ground;
+                p[i] = GREY(level);
+            }
+            int cx = i < 8 ? 8 - i : i - 119, cy = j < 8 ? 8 - j : j - 76;
+            if (cx > 0 && cy > 0) {                     /* a corner: radius 8 */
+                int d2 = (2 * cx - 1) * (2 * cx - 1) + (2 * cy - 1) * (2 * cy - 1);
+                if (d2 > 256)
+                    p[i] = 0;
+                else if (d2 > 188)
+                    p[i] = BORDER;
+            } else if (!i || !j || i == 127 || j == 84) {
+                p[i] = BORDER;
+            }
+        }
+    }
+}
+
+__attribute__((naked, used)) static void stock_picture(u32 canvas, u32 clip, u32 w)
+{
+    __asm__("push {r4, r5, r6, lr}\n mov r4, r2\n sub sp, #0x18\n mov r5, r0\n ldr.w pc, 1f\n .p2align 2\n"
+            " 1: .word 0x2808e575\n");
+}
+
+#define SOFT C5(9, 9, 11)               /* the signal paths' colour (recolour's 0x4a4e59) */
+
+/* a path corner picture just drawn: its greys to the lines' colour (the stock's line grey, 16, becomes SOFT). Doing it
+ * again changes nothing that shows */
+static void soften(u16 *fb, u32 w)
+{
+    int a = R8(w + 0x1c), wide = (int)R32(w + 0x14), high = (int)R32(w + 0x18);
+    int x = (int)R32(w + 0xc) - a % 3 * wide / 2, y = (int)R32(w + 0x10) - a / 3 * high / 2;
+    if (a > 8 || wide > 16 || high > 16 || x < 0 || x > 800 - wide || y < 0 || y > 480 - high)
+        return;
+    for (int j = 0; j < high; j++) {
+        u16 *p = fb + (y + j) * 800 + x;
+        for (int i = 0; i < wide; i++) {
+            int v = p[i] & 31;
+            if (v && p[i] == (v << 10 | v << 5 | v)) {
+                int to = v > 16 ? 16 : v;
+                p[i] = (u16)C5(to * 9 / 16, to * 9 / 16, to * 11 / 16);
+            }
+        }
+    }
+}
+
+/* move mode: under each lifted block, the rows its picture leaves black where a line runs on both sides of it */
+static void bridge(u16 *fb)
+{
+    for (u32 w = HOME_VIEW + 0x64; w < HOME_VIEW + 0x64 + 32 * 0x4c; w += 0x4c) {
+        if (R8(w + 0x1d) != 1 || R32(w + 0x14) != 52 || R32(w + 0x18) != 68)
+            continue;
+        int x = (int)R32(w + 0xc) - 26, y = (int)R32(w + 0x10);
+        if (x < 1 || x > 800 - 53 || y < 40 || y > 300 - 34)
+            continue;
+        for (int j = y + 24; j < y + 34; j++) {
+            u16 *p = fb + j * 800 + x;
+            if (p[-1] == SOFT && p[52] == SOFT)
+                for (int i = 0; i < 52; i++)
+                    if (!p[i])
+                        p[i] = SOFT;
+        }
+    }
+}
+
+/* the stock picture widget's drawing, then the card if it drew a button; the preset list's folders and setlist arrow
+ * are drawn as hidden widgets (the stock then only passes on their cleared area) */
+__attribute__((used)) static void lp_picture(u32 canvas, u32 clip, u32 w)
+{
+    if (w - PL_ICONS < 8 * 0x24 || w == PL_ARROW) {
+        u8 shown = R8(w + 0x1d);
+        R8(w + 0x1d) = 0;
+        stock_picture(canvas, clip, w);
+        R8(w + 0x1d) = shown;
+        return;
+    }
+    int button = w - BUTTONS < 6 * 0x24 && R32(w + 0x14) == 128 && R32(w + 0x18) == 85 && R8(w + 0x1d) == 1 &&
+                 R8(w + 0x1c) == 1 && R32(w + 0x20) && R8(R32(w + 0x20) + 0x24) == 1;
+    stock_picture(canvas, clip, w);
+    if (w - HOME_VIEW < HOME_SIZE && R32(w) - 563 < 6)          /* the six corner pictures */
+        soften((u16 *)canvas, w);
+    if (button) {
+        int x = (int)R32(w + 0xc) - 64, y = (int)R32(w + 0x10);
+        if (x >= 0 && x <= 800 - 128 && y >= 0 && y <= 480 - 85)
+            card((u16 *)canvas, x, y);
+    }
+}
+
+static u16 blend(u16 under, u16 over, int a)    /* a 0..15 */
+{
+    if (a >= 15)                                /* most pixels: no arithmetic */
+        return over;
+    u32 out = 0;
+    for (int sh = 0; sh <= 10; sh += 5) {
+        int u = under >> sh & 31, o = over >> sh & 31;
+        out |= (u32)((u * (15 - a) + o * a + 7) / 15) << sh;
+    }
+    return (u16)out;
+}
+
+static int root(int v)
+{
+    int r = 0;
+    for (int b = 64; b; b >>= 1)
+        if ((r + b) * (r + b) <= v)
+            r += b;
+    return r;
+}
+
+/* sine of a (256 a turn) in 1/16384, from the quarter table */
+static int sine(int a)
+{
+    int q = a & 127;
+    int v = dial_sin[q > 64 ? 128 - q : q];
+    return a & 128 ? -v : v;
+}
+
+/* the value 0..255 as the pointer's place, 0..192 of 256 a turn */
+static int place(int value) { return (value * 192 + 127) / 255; }
+
+/* the dial's quarter at (qx, qy) from the centre: only qx <= qy is stored, the rest mirrors it about the diagonal */
+static u16 quarter(int qx, int qy)
+{
+    if (qx <= qy)
+        return dial_q[qy * (qy + 1) / 2 + qx];
+    u16 q = dial_q[qx * (qx + 1) / 2 + qy];
+    return (u16)((q & 0x80ff) | (64 - (q >> 8 & 127)) << 8);
+}
+
+/* rows first..last of one dial into the frame at (x, y): value 0..255 along the 270 degrees from bottom left clockwise.
+ * erase: black instead, only where the frame still holds this dial's pixel (what the stock drew since stays) */
+static void dial(u16 *fb, int x, int y, int value, u16 colour, int first, int last, int erase)
+{
+    int end = place(value);
+    int sx = sine(96 + 64 + end), sy = sine(96 + end);      /* from 135 degrees past three o'clock, y down */
+    for (int j = first; j <= last; j++) {
+        u32 line[DIAL / 2];                     /* a row built in fast memory, stored a word (two pixels) at a time */
+        u16 *p = (u16 *)line;
+        int low = j >= DIAL / 2, qy = low ? j - DIAL / 2 : DIAL / 2 - 1 - j;
+        int py = 2 * j + 1 - DIAL;              /* half pixels from the centre */
+        for (int i = 0; i < DIAL; i++) {
+            int right = i >= DIAL / 2, qx = right ? i - DIAL / 2 : DIAL / 2 - 1 - i;
+            u16 q = quarter(qx, qy), c = 0;
+            int ring = q & 15, disc = q >> 4 & 15;
+            if (ring) {
+                int a = q >> 8 & 127;           /* 0..64 from straight down or up towards the side */
+                /* the angle clockwise from bottom left */
+                int ang = low ? (right ? 224 - a : a - 32) : (right ? 96 + a : 96 - a);
+                if (ang >= 0 && ang <= 192)
+                    c = blend(0, end && ang <= end ? colour : DIAL_TRACK, ring);   /* nothing lit at zero */
+            } else if (disc) {
+                c = blend(0, q & 0x8000 ? DIAL_RIM : dial_face[j][i & 1], disc);
+                int px = 2 * i + 1 - DIAL;
+                int t = (px * sx + py * sy) >> 14;      /* along the pointer, half pixels */
+                t = t < 2 * DIAL_FROM ? 2 * DIAL_FROM : t > 2 * DIAL_LEN ? 2 * DIAL_LEN : t;
+                int ex = px - (t * sx >> 14), ey = py - (t * sy >> 14);
+                int d2 = ex * ex + ey * ey;
+                if (d2 < 36) {
+                    int cover = (5 - root(d2)) * 8 + 7;
+                    c = blend(c, DIAL_INK, cover > 15 ? 15 : cover);
+                }
+            }
+            p[i] = c;
+        }
+        volatile u32 *to = (volatile u32 *)(fb + (y + j) * 800 + x);    /* x is even */
+        if (erase) {
+            volatile u16 *at = (volatile u16 *)to;
+            for (int i = 0; i < DIAL; i++)
+                if (p[i] && at[i] == p[i])
+                    at[i] = 0;
+            continue;
+        }
+        for (int i = 0; i < DIAL / 2; i++)
+            to[i] = line[i];
+    }
+}
+
+/* the slider's value, a float 0..1, as 0..255 (in integers: no soft-float routines here) */
+static int scale(u32 bits)
+{
+    if (bits >> 31)
+        return 0;
+    u32 e = bits >> 23;
+    if (e >= 127)
+        return 255;
+    u32 shift = 150 - e;                        /* 24 and up */
+    if (shift > 31)
+        return 0;
+    return (int)((((bits & 0x7fffff) | 0x800000) * 255 + (1u << (shift - 1))) >> shift);
+}
+
+/* a few pixels of dial i's box, mixed, away from the stock slider's track: the ring left, right and top, two inside */
+static u32 probe(const u16 *fb, int i)
+{
+    const u16 *p = fb + DIAL_Y * 800 + DIAL_X(i);
+    int mid = DIAL / 2 * 800;
+    u32 h = p[mid + 2];
+    h = h * 31 + p[mid + DIAL - 3];
+    h = h * 31 + p[2 * 800 + DIAL / 2];
+    h = h * 31 + p[mid + 12];
+    return h * 31 + p[mid + 800 + DIAL - 13];
+}
+
+/* the track's own pixels: a change there alone means the stock slider painted */
+static u32 probe_track(const u16 *fb, int i)
+{
+    const u16 *p = fb + (SLIDER_Y + 1) * 800 + DIAL_X(i);
+    u32 h = p[-STRIP + 4];
+    h = h * 31 + p[2];
+    h = h * 31 + p[DIAL - 3];
+    h = h * 31 + p[4 * 800 + 2];                /* and the row under the track, which the stock clears */
+    h = h * 31 + p[4 * 800 + DIAL / 2];
+    return h * 31 + p[DIAL + STRIP - 5];
+}
+
+/* the rows that differ between the dial at places a and b: both pointers and the stretch of ring between them */
+static void changed(int a, int b, int *first, int *last)
+{
+    int lo = DIAL / 2 - 4, hi = DIAL / 2 + 4;
+    int from = a < b ? a : b, to = a < b ? b : a;
+    for (int n = from;; n += 4) {
+        if (n > to)
+            n = to;
+        int s = sine(96 + n);
+        int y[3] = { DIAL / 2 + (s * (DIAL / 2 - DIAL_RING - 1) >> 14), DIAL / 2 + (s * (DIAL / 2) >> 14),
+                     DIAL / 2 + (s * DIAL_LEN >> 14) };
+        for (int k = 0; k < (n == a || n == b ? 3 : 2); k++) {  /* the pointer only at the two ends */
+            if (y[k] - 4 < lo) lo = y[k] - 4;
+            if (y[k] + 4 > hi) hi = y[k] + 4;
+        }
+        if (n == to)
+            break;
+    }
+    *first = lo < 0 ? 0 : lo;
+    *last = hi > DIAL_ROWS - 1 ? DIAL_ROWS - 1 : hi;
+}
+
+/* black either side of dial i where the stock slider's track shows */
+static void hide_track(u16 *fb, int i)
+{
+    for (int j = TRACK_FIRST; j <= TRACK_LAST; j++) {
+        volatile u32 *p = (volatile u32 *)(fb + (SLIDER_Y + j) * 800 + DIAL_X(i));
+        for (int k = 1; k <= STRIP / 2; k++) {
+            p[-k] = 0;
+            p[DIAL / 2 + k - 1] = 0;
+        }
+    }
+}
+
+static u32 seen[2][6][3] __attribute__((section(".data"))) = { { { 0 } } };
+
+/* dial i left frame n: black the pixels that are still ours, from either frame's drawing (the stock may copy across) */
+static void gone(u16 *fb, int n, int i)
+{
+    for (int m = 0; m < 2; m++)
+        if (m == n || DRAWN >> (8 * m + i) & 1)
+            dial(fb, DIAL_X(i), DIAL_Y, (int)(seen[m][i][0] >> 16), (u16)seen[m][i][0], 0, DIAL_ROWS - 1, 1);
+}
+
+#define ICONS 0x29a00000u               /* the block picture store in RAM (m4/focus_emmc.s): "HXPI", +4 u16 size, +6 u16
+                                         * preset ids, +12 u16 pictures, +14 u16 sectors a picture, +144 u16 picture[id],
+                                         * +1912 the NAM block's id; the pictures from 5120 on */
+#define SEL_BLOCK ((u32 (*)(u32 *))0x281043e9)
+#define PRESET_OBJ ((u32 (*)(void))0x28114a1d)
+#define BLOCK_DESC ((int (*)(u32, u32, void *))0x28148ccd)
+#define THUMB_X 8
+#define THUMB_Y 303
+
+static u32 thumbed[2] __attribute__((section(".data"))) = { 0, 0 };     /* the picture each frame shows */
+
+/* the selected block's picture (its address and side), or 0 */
+static u32 picture_of_selected(int *side)
+{
+    int s = *(volatile u16 *)(ICONS + 4);
+    if (R32(ICONS) != 0x49505848u || s < 1 || s > 38 || R8(TITLE_PICTURES + 0x1d) != 1)
+        return 0;
+    u32 spare, d[13];
+    for (int k = 0; k < 13; k++)
+        ((volatile u32 *)d)[k] = 0;
+    u32 id = SEL_BLOCK(&spare);
+    if (BLOCK_DESC(PRESET_OBJ(), id, d) < 0)
+        return 0;
+    u32 pid = d[0] >> 8 | (u32)((u8 *)d)[4] << 24;
+    if (pid >= *(volatile u16 *)(ICONS + 6) || pid == *(volatile u16 *)(ICONS + 1912))
+        return 0;
+    u32 p = *(volatile u16 *)(ICONS + 144 + 2 * pid);
+    if (p >= *(volatile u16 *)(ICONS + 12))
+        return 0;
+    *side = s;
+    return ICONS + 5120 + p * *(volatile u16 *)(ICONS + 14) * 512;
+}
+
+/* another screen or none: black what is still our picture (what the stock drew over it stays), and on the home view's
+ * menus ask for the stock icon again */
+static void unthumb(u16 *fb, int n)
+{
+    if (!thumbed[n])
+        return;
+    const volatile u16 *src = (const volatile u16 *)thumbed[n];
+    u16 *at = fb + THUMB_Y * 800 + THUMB_X;
+    int s = *(volatile u16 *)(ICONS + 4);
+    for (int j = 0; j < s && s <= 38; j++)
+        for (int i = 0; i < s; i++)
+            if (at[j * 800 + i] == src[j * s + i])
+                at[j * 800 + i] = 0;
+    thumbed[n] = 0;
+    if (R32(HOME_VIEW) == 1) {
+        ((void (*)(void))0x2808ee39)();
+        ((void (*)(u32))0x2808ee29)(R32(TITLE_PICTURES + 0x20));
+        ((void (*)(void))0x2808ee45)();
+    }
+}
+
+static void thumbnail(u16 *fb, int n)
+{
+    int s = 36;
+    u32 from = picture_of_selected(&s);
+    u16 *at = fb + THUMB_Y * 800 + THUMB_X;
+    if (!from) {
+        if (thumbed[n]) {                       /* ours goes: black, and the stock icon drawn again */
+            for (int j = 0; j < 38; j++)
+                for (int i = 0; i < 38; i++)
+                    at[j * 800 + i] = 0;
+            thumbed[n] = 0;
+            ((void (*)(void))0x2808ee39)();
+            ((void (*)(u32))0x2808ee29)(R32(TITLE_PICTURES + 0x20));
+            ((void (*)(void))0x2808ee45)();
+        }
+        return;
+    }
+    const volatile u16 *src = (const volatile u16 *)from;
+    int q = s / 4;
+    if (thumbed[n] == from && at[q * 800 + q] == src[q * s + q] && at[2 * q * 800 + 2 * q] == src[2 * q * s + 2 * q] &&
+        at[3 * q * 800 + 3 * q] == src[3 * q * s + 3 * q])
+        return;
+    for (int j = 0; j < 38; j++)
+        for (int i = 0; i < 38; i++)
+            at[j * 800 + i] = i < s && j < s ? src[j * s + i] : 0;
+    thumbed[n] = from;
+}
+
+__attribute__((used)) static void draw(u32 frame)
+{
+    int n = frame == FB0 ? 0 : frame == FB0 + FB_SIZE ? 1 : -1;
+    if (n < 0)
+        return;
+    if (R8(STATE60) && R32(HOME_VIEW) == 1)
+        bridge((u16 *)frame);
+    int settings = R32(SETTINGS_NODE) & GS_ON;
+    if (!settings && (!(R8(SCREEN0) & 1) || R32(HOME_VIEW) != 1 || R8(STATE60))) {
+        for (int i = 0; i < 6; i++)             /* a menu leaves parts of the panel unpainted */
+            if (DRAWN >> (8 * n + i) & 1)
+                gone((u16 *)frame, n, i);
+        DRAWN &= ~(63u << (8 * n));
+        unthumb((u16 *)frame, n);
+        return;
+    }
+    u32 start = TICK();
+    u32 had = DRAWN >> (8 * n) & 63, now = 0;
+    u16 *fb = (u16 *)frame;
+    if (settings)
+        unthumb(fb, n);
+    else
+        thumbnail(fb, n);
+    for (int i = 0; i < 6; i++) {
+        u32 s = SLIDERS + 0x5c * i;
+        u32 *c = seen[n][i];                    /* what we drew, and a few of its pixels */
+        int ours = had >> i & 1 && probe(fb, i) == c[1];
+        int x = DIAL_X(i);
+        if (R8(s + 0x3d) == 1) {
+            int value = scale(R32(s + 0x30));
+            u32 rgb = R32(s + 0x1c);
+            /* one step off in blue, as DIAL_INK is: no stock text has these exact colours, so erasing ours spares it */
+            u16 colour = (u16)(((rgb >> 19 & 31) << 10 | (rgb >> 11 & 31) << 5 | (rgb >> 3 & 31)) ^ 1);
+            if (settings)
+                colour = (u16)(C5(22, 14, 28) ^ 1);     /* Unbound's purple: the stock's sliders there are grey */
+            u32 key = (u32)value << 16 | colour;
+            int painted = ours && probe_track(fb, i) != c[2];
+            if (!ours || (c[0] & 0xffff) != colour) {   /* new here, or the stock painted over it: the whole dial */
+                hide_track(fb, i);
+                dial(fb, x, DIAL_Y, value, colour, 0, DIAL_ROWS - 1, 0);
+            } else {                                    /* else only the rows that differ */
+                if (c[0] != key) {
+                    int first, last;
+                    changed(place((int)(c[0] >> 16)), place(value), &first, &last);
+                    dial(fb, x, DIAL_Y, value, colour, first, last, 0);
+                }
+                if (painted) {
+                    hide_track(fb, i);
+                    dial(fb, x, DIAL_Y, value, colour, SLIDER_Y - DIAL_Y + TRACK_FIRST,
+                         SLIDER_Y - DIAL_Y + TRACK_LAST, 0);
+                }
+            }
+            c[0] = key;
+            c[1] = probe(fb, i);
+            c[2] = probe_track(fb, i);
+            now |= 1u << i;
+        } else if (had >> i & 1) {              /* the slider went, perhaps after the stock painted over part of the dial */
+            gone(fb, n, i);
+        }
+    }
+    DRAWN = (DRAWN & ~(63u << (8 * n))) | now << (8 * n);
+    u32 took = TICK() - start;
+    LAST_TICKS = took;
+    if (took > MAX_TICKS)
+        MAX_TICKS = took;
+}
+
+__attribute__((naked, used)) void lp_present(void)   /* r0 the finished frame */
+{
+    __asm__("push {r0, r1, r2, r3, r4, lr}\n bl draw\n pop.w {r0, r1, r2, r3, r4, lr}\n"
+            " ldr.w r12, 1f\n ldr.w pc, [r12]\n .p2align 2\n 1: .word " XSTR(VA) " + 24\n");
+}

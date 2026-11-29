@@ -20,12 +20,23 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "m4", "look_header.c")
 BIN = os.path.join(HERE, "m4", "look_header.bin")
 VA = 0x1008CCC0                 # the spare local SRAM range stage 0 tested (the owner accepted it for live trials)
-CODE_LIMIT = 5000 + 2500          # the plan's limits: stage 1 (header) and stage 2 (tiles)
+CODE_LIMIT = 0x1008E500 - 0x1008CCC0    # up to the screen module (look_panel.py)
 FONT_VA = 0x29F80000            # working memory stage 0 saw untouched
-FONT_LIMIT = 0x10000
+FONT_LIMIT = 0xF000             # above it the module keeps a lifted block's rows
 FIRST, LAST = 32, 126
-SIZES = ((46, 0.70), (30, 0.70), (34, 0.92), (17, 0.90), (18, 0.80))   # preset, snapshot, digit, label, small: px, squeeze
-PACKED = (None, None, "12345678", "DSP", "P0123456789%")  # the characters an atlas carries (None: all of ASCII)
+# preset, snapshot, digit, label, small, then the input / output tiles' name and tag: px, squeeze
+SIZES = ((46, 0.70), (30, 0.70), (34, 0.92), (17, 0.90), (18, 0.80), (14, 0.86), (11, 0.95))
+# the inputs and outputs in the stock's order (its picture table), then path 2 fed from path 1: drawing, name.
+# Drawings: J a plug, M a microphone, U USB / digital, R an output, D to / from the other path, X nothing
+IO = (("X", "None"), ("J", "Multi"), ("J", "Guitar"), ("J", "Aux"), ("J", "Variax"), ("J", "Mags"), ("M", "Mic"),
+      ("J", "Return 1"), ("J", "Return 2"), ("J", "Return 3"), ("J", "Return 4"), ("J", "Ret 1/2"), ("J", "Ret 3/4"),
+      ("U", "S/PDIF"), ("U", "USB 3/4"), ("U", "USB 5/6"), ("U", "USB 7/8"),
+      ("X", "None"), ("R", "Multi"), ("D", "Path 2A"), ("D", "Path 2B"), ("D", "2A+B"), ("R", "1/4\""), ("R", "XLR"),
+      ("R", "Send 1/2"), ("R", "Send 3/4"), ("U", "Digital"), ("U", "USB 1/2"), ("U", "USB 3/4"), ("U", "USB 5/6"),
+      ("D", "From 1"))
+DRAWINGS = "JMURDX"
+PACKED = (None, None, "12345678", "DSP", "P0123456789%",  # the characters an atlas carries (None: all of ASCII)
+          "".join(sorted(set("".join(n for _, n in IO)))), "INOUT", DRAWINGS)
 SIDE = 38                                                 # as in the module: the snapshot digit's square
 
 LD = """ENTRY(entry)
@@ -72,8 +83,60 @@ class Atlas:
         return min(xs), min(ys), max(xs) + 1, max(ys) + 1
 
 
+class Drawings(Atlas):
+    """The input / output tiles' small drawings as glyphs (drawn 8 times larger, then reduced)."""
+
+    def __init__(self):
+        self.h, w, k = 18, 28, 8
+        self.g = {chr(c): (1, 1, [0] * self.h) for c in range(FIRST, LAST + 1)}
+        for ch in DRAWINGS:
+            im = Image.new("L", (w * k, self.h * k), 0)
+            d = ImageDraw.Draw(im)
+
+            def box(x0, y0, x1, y1, r=0):
+                d.rounded_rectangle([x0 * k, y0 * k, x1 * k - 1, y1 * k - 1], r * k, fill=255)
+
+            def line(*pts, width=2.4):
+                d.line([(x * k, y * k) for x, y in pts], fill=255, width=int(width * k), joint="curve")
+
+            def dot(x, y, r):
+                d.ellipse([(x - r) * k, (y - r) * k, (x + r) * k, (y + r) * k], fill=255)
+
+            if ch == "J":                                   # a 1/4" plug
+                line((0, 9), (6, 9), width=2)
+                box(5, 5, 17, 13, 2)
+                box(17, 7, 25, 11)
+                dot(25, 9, 2.8)
+            elif ch == "M":
+                box(10, 0, 18, 11, 4)
+                d.arc([7 * k, 2 * k, 21 * k, 15 * k], 0, 180, fill=255, width=2 * k)
+                line((14, 14), (14, 18), width=2)
+            elif ch == "U":                                 # the USB fork
+                line((14, 1), (14, 15), width=2)
+                dot(14, 15.5, 2.4)
+                line((14, 12), (8, 8), (8, 6), width=1.8)
+                line((14, 10), (20, 7), (20, 5), width=1.8)
+                dot(8, 5, 2)
+                box(18, 2, 22, 6)
+                d.polygon([(11 * k, 4 * k), (14 * k, 0), (17 * k, 4 * k)], fill=255)
+            elif ch == "R":
+                line((6, 9), (22, 9))
+                line((16, 3), (22, 9), (16, 15))
+            elif ch == "D":
+                line((14, 1), (14, 16))
+                line((8, 10), (14, 16), (20, 10))
+            else:
+                line((8, 3), (20, 15))
+                line((8, 15), (20, 3))
+            im = im.resize((w, self.h), Image.LANCZOS)
+            self.g[ch] = (w, w, [(v * 15 + 127) // 255 for v in im.tobytes()])
+
+    def ink(self, ch):
+        return 0, 0, 28, self.h
+
+
 def atlases():
-    return [Atlas(*s) for s in SIZES]
+    return [Atlas(*s) for s in SIZES] + [Drawings()]
 
 
 def offsets_for(at):
@@ -89,7 +152,7 @@ def offsets_for(at):
 def font_blob(at=None):
     at = at or atlases()
     digits, centres = offsets_for(at)
-    head = 8 + 8 + 8 + 4 * len(at)
+    head = 8 + 8 + 8 + 4 * (len(at) + 1)
     body, offsets = bytearray(), []
     for a, only in zip(at, PACKED):
         body += bytes(-len(body) % 4)
@@ -107,8 +170,13 @@ def font_blob(at=None):
                 row = alpha[j * w:j * w + cut]
                 for i in range(0, cut, 8):
                     body += struct.pack("<I", sum(v << 4 * n for n, v in enumerate(row[i:i + 8])))
-    blob = struct.pack("<4sI", b"LAF4", head + len(body))
-    blob += struct.pack("<8b5B3x5I", *digits, *centres, *offsets) + body
+    body += bytes(-len(body) % 4)
+    offsets.append(head + len(body))
+    for drawing, name in IO:
+        assert len(name) <= 8, name
+        body += (drawing + name).encode().ljust(10, b"\0")
+    blob = struct.pack("<4sI", b"LAF5", head + len(body))
+    blob += struct.pack("<8b8B9I", *digits, *centres, *offsets) + body
     blob += bytes(-len(blob) % 4)
     assert len(blob) <= FONT_LIMIT, len(blob)
     return blob

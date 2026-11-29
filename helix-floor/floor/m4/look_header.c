@@ -12,6 +12,11 @@
  * and a dot (grey when bypassed, selected or not); the selected block gets a 54 x 54 ring in its colour. Colour and bypass come from the
  * installed picture store's tables, so nothing is read from the frame to find them. Not in Focus View.
  *
+ * Inputs and outputs: each shown input / output picture is covered by a tile like the blocks': IN or OUT, a small
+ * drawing and the source's or destination's name; a selected one (the stock's lit picture) gets a white border. Which
+ * one it is comes from the stock's picture table; where several share a picture, from the path's input / output type.
+ * Path 2 fed from path 1 (the stock's hook arrow) reads "From 1". Not in Focus View.
+ *
  * A preset name has at most 16 characters, a snapshot name 10; one wider than its card is drawn narrower.
  *
  * Linked at VA: +0 the entry branch, +4 the old paint (set at install), +8 the font blob's address (look_header.py),
@@ -82,7 +87,7 @@ typedef unsigned int u32;
 #define BADGE_INK C555(13, 14, 18)
 
 #define W 800
-#define HIGH 60                         /* text stays above this row */
+#define HIGH 300                        /* text stays above this row: the knob panel starts there */
 #define ROWS 61                         /* the rows drawn; the stock title (to row 53) is inside */
 #define MID 30                          /* capitals are centred on this row */
 #define CARD_Y 3
@@ -94,12 +99,13 @@ typedef unsigned int u32;
 #define DSP_X 648
 #define DSP_W 150
 
-#define MAGIC 0x3446414cu               /* "LAF4" */
-enum { PRESET, SNAPSHOT, DIGIT, LABEL, SMALL };
+#define MAGIC 0x3546414cu               /* "LAF5" */
+enum { PRESET, SNAPSHOT, DIGIT, LABEL, SMALL, IO_NAME, IO_TAG, IO_ICON };
 
 struct glyph { u8 adv, w, top, rows; u32 at; };
 struct atlas { u16 h, pad; struct glyph g[95]; };
-struct font { u32 magic, size; s8 digit[8]; u8 centre[5], pad[3]; u32 at[5]; };
+/* at[8]: the inputs' and outputs' entries, 10 bytes each: the drawing's character, the name */
+struct font { u32 magic, size; s8 digit[8]; u8 centre[8]; u32 at[9]; };
 
 __attribute__((naked, section(".text.entry"))) void entry(void)
 {
@@ -459,6 +465,97 @@ static void header(u16 *fb)
     }
 }
 
+#define IO_FIRST (HOME_VIEW + 0x9e4)    /* eight picture widgets, 0x4c apart: inputs 1A 1B 2A 2B, then outputs */
+#define IO_ARROW (HOME_VIEW + 0x1908)   /* path 2's hook arrows (rows A, B), 0x24 apart */
+#define IO_PICTURES ((const volatile u32 *)0x280d794cu)     /* the stock's: 17 inputs and 13 outputs, 6 pictures each */
+#define IN_TYPE ((int (*)(u32, u32, u8 *))0x28139a25)       /* a block id's input type, 0..16 */
+#define OUT_TYPE ((int (*)(u32, u32, u8 *))0x28139bb1)      /* ... output type, 0..12 */
+#define FROM_1 30                       /* the entry after the 30 types */
+
+/* [k + 8 buffer]: the centre row of tile k in that buffer, 0 none */
+static u16 io_row[16] __attribute__((section(".data"), aligned(4))) = { 0 };
+
+/* a widget's repaint area made black, below the title bar */
+static void blank(u16 *fb, u32 w)
+{
+    const volatile int *a = (const volatile int *)(R32(w + 0x20) + 16);     /* w, h, x, y */
+    if (!R32(w + 0x20)) return;
+    int wide = a[0], high = a[1], x = a[2], y = a[3];
+    if (y < ROWS) { high -= ROWS - y; y = ROWS; }
+    if (x >= 0 && wide > 0 && wide <= 64 && x + wide <= W && high > 0 && y + high <= HIGH)
+        rrect(fb, x, y, wide, high, 0, 0);
+}
+
+/* s centred on (cx, cy), narrower if wider than a tile's inside */
+static void label(u16 *fb, int k, int cx, int cy, const volatile char *s, u16 c)
+{
+    int scale = fit(k, s, 9, 44);
+    text(fb, k, cx - (width(k, s, 9) * scale >> 9), cy - MID, s, 9, c, CARD, cx + 24, scale);
+}
+
+static void io_tiles(u16 *fb, int buffer)
+{
+    if (R32(ICONS) != ICONS_MAGIC || R32(FONT) != MAGIC || !DM_CFG || R8(DM_CFG + 2)) return;
+    const struct font *f = (const struct font *)FONT;
+    for (int n = 0; n < 16; n++) {      /* first every erasing, then the tiles: none cuts another */
+        int k = n & 7;
+        u32 w = IO_FIRST + 0x4c * k, image = R32(w), arrow = IO_ARROW + 0x24 * (k & 1);
+        u16 *was = &io_row[k + 8 * buffer];
+        int out = k >> 2, path = k >> 1 & 1, at = 0;
+        int cx = out ? 772 : 28, cy = (int)R32(w + 0x10);
+        while (at < 180 && IO_PICTURES[at] != image) at++;
+        int shown = R8(w + 0x1d) && at < 180 && cy >= ROWS + 24 && cy <= HIGH - 24;
+        int fed = !out && path && R8(arrow + 0x1d);     /* path 2's input under a hook arrow */
+        if (n < 8) {
+            if (*was && (!shown || *was != cy)) {       /* gone, or moved with its path: the old tile wiped */
+                rrect(fb, cx - 24, *was - 24, 48, 48, 0, 0);
+                *was = 0;
+            }
+            if (shown) blank(fb, w);
+            if (shown && fed) blank(fb, arrow);
+            continue;
+        }
+        if (!shown) continue;
+        int g = at / 6, selected = image - IO_PICTURES[6 * g] >= 3;
+        if (g < 29 && IO_PICTURES[6 * g] == IO_PICTURES[6 * g + 6]) {      /* a shared picture: ask the type */
+            u8 type = 0xff;
+            int ok = (out ? OUT_TYPE : IN_TYPE)(PRESET_OBJ(), 20 * path + 10 * (k & 1) + (out ? 9 : 0), &type);
+            int want = type + (out ? 17 : 0);
+            if (ok >= 0 && type < (out ? 13 : 17) && IO_PICTURES[6 * want] == IO_PICTURES[6 * g]) g = want;
+        }
+        if (fed && !g) g = FROM_1;
+        const volatile char *e = (const volatile char *)(FONT + f->at[8] + 10 * g);
+        int x = cx - 24, y = cy - 24, edge = selected ? 3 : 1;
+        rrect(fb, x, y, 48, 48, selected ? INK : EDGE, 9);
+        rrect(fb, x + edge, y + edge, 48 - 2 * edge, 48 - 2 * edge, CARD, 9 - edge);
+        char drawing[2] = { e[0], 0 };
+        label(fb, IO_TAG, cx, cy - 15, out ? "OUT" : "IN", DIM);
+        label(fb, IO_ICON, cx, cy - 2, drawing, INK);
+        label(fb, IO_NAME, cx, cy + 13, e + 1, INK);
+        *was = (u16)cy;
+    }
+}
+
+#define KEEP ((volatile u16 *)0x29f8f000u)     /* working memory above the font (look_header.py keeps it clear) */
+
+/* a block lifted to be moved (a 52 x 68 picture) reaches into the title bar: those rows copied away before the header is
+ * drawn (back 0), and back over it after */
+static void lifted(u16 *fb, int back)
+{
+    for (int i = 0; i < 32; i++) {
+        u32 w = HOME_VIEW + 0x64 + 0x4c0 * (i >> 4) + 0x4c * (i & 15);
+        if (!R8(w + 0x1d) || R32(w + 0x14) != 52 || R32(w + 0x18) != 68) continue;
+        int x = (int)R32(w + 0xc) - 26, y = (int)R32(w + 0x10) - 34;
+        if (x < 0 || x > W - 52 || y < ROWS - 16 || y >= ROWS) continue;
+        volatile u16 *keep = KEEP;
+        for (int j = y; j < ROWS; j++)
+            for (u16 *p = fb + j * W + x, *end = p + 52; p < end; p++, keep++)
+                if (back) *p = *keep;
+                else *keep = *p;
+        return;
+    }
+}
+
 static int wanted(u32 view)
 {
     return view == HOME_VIEW && *(volatile u32 *)FONT == MAGIC && R8(W_NUMBER + 0x2a) == 1 && R8(W_NAME + 0x2a) == 1 &&
@@ -482,7 +579,9 @@ __attribute__((used)) int lh_paint(u32 frame, u32 view)
     int result = ((int (*)(u32, u32))OLD_PAINT)(frame, view);
     if (wanted(view)) {
         u32 start = TICK();
+        lifted(fb, 0);
         header(fb);
+        lifted(fb, 1);
         u32 took = TICK() - start;
         LAST_TICKS = took;
         if (took > MAX_TICKS) MAX_TICKS = took;
@@ -491,6 +590,7 @@ __attribute__((used)) int lh_paint(u32 frame, u32 view)
     if (view == HOME_VIEW && TILES_ON) {
         u32 start = TICK();
         tiles(fb);
+        io_tiles(fb, frame != FB0);
         TILE_TICKS = TICK() - start;
     }
     return result;
