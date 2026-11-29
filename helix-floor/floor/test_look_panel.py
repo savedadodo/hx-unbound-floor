@@ -198,12 +198,35 @@ def corners(segs):
         put(331, 117, soft)                                     # a line on one side only: left alone
         put(331, 100, soft)                                     # above the picture's foot: left alone
         put(384, 100, soft)
+        put(332, 88 - 28, 0x7FFF)                               # the lifted outline's side under its corner
+        put(332 + 10, 88, 0x1234)                               # the block's picture
+        put(333, 87, soft)                                      # the path line run over the outline's side
+        for y in (54, 57, 58):                                  # the title bar beside the picture's black corners
+            put(331, y, 0x0A52)
+            put(384, y, 0x0A53)
+            put(332 + 3, y, 0x4210)                             # the outline's soft edge
+            put(332 + 45, y, 0x4211)
         mu.ctl_flush_tb()
         assert f.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000) == 0x77
         row = [px(x, 119) for x in range(332, 384)]
         assert row == [soft if filled else 0] * 52, (state, row[:5])
         assert (px(340, 118), px(350, 118)) == (0x7FFF, soft if filled else 0)
         assert (px(350, 117), px(350, 100), px(330, 119), px(385, 119)) == (0, 0, 0, 0)
+        side = 0x7FFF if filled else 0
+        for y in (61, 80, 98, 99):
+            got = [px(332 + i, y) for i in (-1, 0, 1, 2, 49, 50, 51, 52)]
+            assert got == [0, side, side, 0, 0, side, side, 0], (state, y, got)
+        grey = lambda v: (v << 10 | v << 5 | v) if filled else 0
+        for y, (outer, inner) in zip(range(101, 108), ((25, 31), (17, 31), (12, 27), (4, 16), (0, 15), (0, 12), (0, 3))):
+            got = [px(332 + i, y) for i in (0, 1, 2, 49, 50, 51)]
+            assert got == [grey(outer), grey(inner), 0, 0, grey(inner), grey(outer)], ("curve", state, y, got)
+        assert (px(333, 108), px(342, 88)) == (0, 0x1234), "below the curve, or the picture"
+        assert px(333, 87) == (0x7FFF if filled else soft), "the line over the side"
+        for y, inside in ((54, filled), (57, filled), (58, False)):
+            got = [px(332 + i, y) for i in (0, 2, 3, 4, 46, 47, 51)]
+            want = [0x0A52, 0x0A52, 0x4210, 0] if inside else [0, 0, 0x4210, 0]
+            want += [0x0A53, 0x0A53, 0x0A53] if inside else [0, 0, 0]
+            assert got[:4] + got[4:] == want, (state, y, [hex(v) for v in got])
     print("corners take the lines' colour; the line under a lifted block is drawn on in move mode only")
 
 

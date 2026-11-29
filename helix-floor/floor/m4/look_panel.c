@@ -21,7 +21,9 @@
  *
  * The paths' rounded corners are small stock pictures: their greys are brought to the lines' colour as they are drawn.
  * In move mode the lifted block's 68-row picture reaches, on the closer rows, over the line below it: before a frame is
- * shown, that line is drawn on where it shows on both sides of the picture.
+ * shown, that line is drawn on where it shows on both sides of the picture. The installed block picture module wipes the
+ * outline's straight sides as a block is first lifted: they are drawn again from the corner above; and the picture's black
+ * corners over the title bar take the colour beside them.
  *
  * Buttons: the six menu buttons over the knobs are 128 x 85 pictures (grey, label and icon in them). After the stock
  * has drawn one, its greys become a dark rounded card with a border; white stays, the greys between follow.
@@ -692,7 +694,8 @@ static void soften(u16 *fb, u32 w)
     }
 }
 
-/* move mode: under each lifted block, the rows its picture leaves black where a line runs on both sides of it */
+/* move mode, each lifted block: the rows its picture leaves black under it where a line runs on both sides; its
+ * outline's sides; its corners in the title bar's rows */
 static void bridge(u16 *fb)
 {
     for (u32 w = HOME_VIEW + 0x64; w < HOME_VIEW + 0x64 + 32 * 0x4c; w += 0x4c) {
@@ -701,6 +704,24 @@ static void bridge(u16 *fb)
         int x = (int)R32(w + 0xc) - 26, y = (int)R32(w + 0x10);
         if (x < 1 || x > 800 - 53 || y < 40 || y > 300 - 34)
             continue;
+        u16 white = fb[(y - 28) * 800 + x];                     /* the left side, just under the top corner */
+        for (int j = y - 27; white && j <= y + 19; j++) {      /* the sides, then the lower curve's pixels */
+            static const u8 curve[7][2] = { { 25, 31 }, { 17, 31 }, { 12, 27 }, { 4, 16 }, { 0, 15 }, { 0, 12 }, { 0, 3 } };
+            u16 *p = fb + j * 800 + x;
+            for (int i = 0; i < 4; i++) {                       /* columns 0, 1, 50, 51 */
+                int out = i >> 1, v = j < y + 13 ? 31 : curve[j - y - 13][out ^ (i & 1)];
+                u16 *at = p + (out ? 50 + (i & 1) : i);
+                if (v && (!*at || *at == SOFT))
+                    *at = (u16)(v << 10 | v << 5 | v);
+            }
+        }
+        for (int j = y - 34; j < 58; j++) {                     /* in the title bar: black in from each edge */
+            u16 *p = fb + j * 800 + x;
+            for (int i = 0; i < 12 && !p[i]; i++)
+                p[i] = p[-1];
+            for (int i = 51; i > 39 && !p[i]; i--)
+                p[i] = p[52];
+        }
         for (int j = y + 24; j < y + 34; j++) {
             u16 *p = fb + j * 800 + x;
             if (p[-1] == SOFT && p[52] == SOFT)
