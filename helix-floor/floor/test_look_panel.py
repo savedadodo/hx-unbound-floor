@@ -217,9 +217,10 @@ def corners(segs):
             got = [px(332 + i, y) for i in (-1, 0, 1, 2, 49, 50, 51, 52)]
             assert got == [0, side, side, 0, 0, side, side, 0], (state, y, got)
         grey = lambda v: (v << 10 | v << 5 | v) if filled else 0
-        for y, (outer, inner) in zip(range(101, 108), ((25, 31), (17, 31), (12, 27), (4, 16), (0, 15), (0, 12), (0, 3))):
+        for y, (a, b, c, d) in zip(range(101, 108), ((25, 31, 31, 25), (17, 31, 31, 17), (12, 27, 27, 14), (4, 16, 16, 6),
+                                                     (0, 15, 16, 0), (0, 12, 14, 0), (0, 3, 6, 0))):
             got = [px(332 + i, y) for i in (0, 1, 2, 49, 50, 51)]
-            assert got == [grey(outer), grey(inner), 0, 0, grey(inner), grey(outer)], ("curve", state, y, got)
+            assert got == [grey(a), grey(b), 0, 0, grey(c), grey(d)], ("curve", state, y, got)
         assert (px(333, 108), px(342, 88)) == (0, 0x1234), "below the curve, or the picture"
         assert px(333, 87) == (0x7FFF if filled else soft), "the line over the side"
         for y, inside in ((54, filled), (57, filled), (58, False)):

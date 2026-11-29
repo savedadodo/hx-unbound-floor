@@ -706,11 +706,12 @@ static void bridge(u16 *fb)
             continue;
         u16 white = fb[(y - 28) * 800 + x];                     /* the left side, just under the top corner */
         for (int j = y - 27; white && j <= y + 19; j++) {      /* the sides, then the lower curve's pixels */
-            static const u8 curve[7][2] = { { 25, 31 }, { 17, 31 }, { 12, 27 }, { 4, 16 }, { 0, 15 }, { 0, 12 }, { 0, 3 } };
+            static const u8 curve[7][4] = { { 25, 31, 31, 25 }, { 17, 31, 31, 17 }, { 12, 27, 27, 14 }, { 4, 16, 16, 6 },
+                                            { 0, 15, 16, 0 }, { 0, 12, 14, 0 }, { 0, 3, 6, 0 } };
             u16 *p = fb + j * 800 + x;
             for (int i = 0; i < 4; i++) {                       /* columns 0, 1, 50, 51 */
-                int out = i >> 1, v = j < y + 13 ? 31 : curve[j - y - 13][out ^ (i & 1)];
-                u16 *at = p + (out ? 50 + (i & 1) : i);
+                int v = j < y + 13 ? 31 : curve[j - y - 13][i];
+                u16 *at = p + (i < 2 ? i : 48 + i);
                 if (v && (!*at || *at == SOFT))
                     *at = (u16)(v << 10 | v << 5 | v);
             }
