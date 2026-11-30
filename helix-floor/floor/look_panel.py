@@ -35,6 +35,7 @@ SETTINGS_AT, OLD_SETTINGS_AT = 68, 72                  # Global Settings' paint 
 MODELS_AT, OLD_MODELS_AT = 76, 80                      # the model list's paint and the old one
 GS_AT, OLD_GS_AT, GS_ON_AT = 84, 88, 92                 # Global Settings' show / hide handler, the old one, shown
 PL_AT, OLD_PL_AT, PL_ON_AT = 96, 100, 104               # the preset list's likewise
+GRID_AT = 108                   # 1: the model list as a picture grid
 PRESENT_AT = 20                 # lp_present's branch
 HANDLER_AT, OLD_HANDLER_AT, LIFTED_AT = 40, 44, 48      # lp_handler's branch, the old handler, 1 while home is shown
 

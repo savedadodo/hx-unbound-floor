@@ -6,6 +6,7 @@ python look_panel.py). Run directly:
 Needs the owner's own image (nothing of it is shipped). Stock setters and layout routines run as they are; only the
 screen lock, unlock, dirty mark and widget registration are stubbed.
 """
+import os
 import struct
 import sys
 
@@ -811,6 +812,104 @@ def list_pictures(segs):
     print("model list pictures: found by name, follow scrolling, names moved right of them")
 
 
+def model_grid(segs, shot=None):
+    """The model list as a grid: a title bar with the type pills, the categories in a rail, eight cards column after column
+    with the picture at twice its size and the name; a second paint changes nothing; what the stock draws over a card is
+    painted away; the list layout puts the widgets back."""
+    import look_header as lh
+    f = Floor(segs, True)
+    mu = f.mu
+    cats, types, models, cat_icons = 0x281897CC, 0x28189C14, 0x28189FF4, 0x28189164
+    icons = 0x29A00000
+    card, rail, bar = 2 << 10 | 3 << 5 | 4, 5 << 10 | 5 << 5 | 7, 2 << 10 | 2 << 5 | 3
+    yellow = 0xEAD82F
+    tint = ((yellow >> 19) // 6 + 1) << 10 | ((yellow >> 11 & 31) // 6 + 1) << 5 | (yellow >> 3 & 31) // 6 + 2
+    full = ((yellow >> 19) << 10 | (yellow >> 11 & 31) << 5 | (yellow >> 3 & 31)) ^ 1
+    mu.mem_write(lh.FONT_VA, lh.font_blob())
+    mu.mem_write(icons, struct.pack("<I2H", 0x49505848, 36, 833))
+    mu.mem_write(icons + 12, struct.pack("<2H", 4, 6))
+    mu.mem_write(icons + 144, bytes([255]) * (2 * 833))
+    art = [0x7C00 if 8 <= i < 28 and 4 <= j < 32 else 0 for j in range(36) for i in range(36)]
+    mu.mem_write(icons + 144 + 2 * 476, struct.pack("<H", 1))
+    mu.mem_write(icons + 5120 + 6 * 512, struct.pack("<1296H", *art))
+    mu.mem_write(icons + 1912, struct.pack("<H", 380))
+    names = [b"Deluxe Comp", b"Dyna Comp (new)", b"Xotic SP Comp", b"Ampeg Octo Comp", b"Ashly CLX-52", b"LA-2A (new)",
+             b"3-Band Comp"]
+    type_names = [b"Mono", b"Stereo", b"Legacy"]
+    mu.mem_write(0x28175358, struct.pack("<I", 1))
+    for i in range(8):
+        for n, base in enumerate((cats, types, models)):
+            w = base + 0x30 * i
+            buf = 0x28700000 + 0x400 * n + 32 * i
+            text = names[i] if n == 2 and i < len(names) else type_names[i] if n == 1 and i < 3 else b""
+            shown = n == 0 or bool(text)
+            mu.mem_write(buf, text + bytes(32 - len(text)))
+            mu.mem_write(w, struct.pack("<I", buf))
+            mu.mem_write(w + 8, struct.pack("<2i", (50, 265, 483)[n], 25 + 39 * i))
+            mu.mem_write(w + 0x18, bytes([1 if (n, i) in ((0, 3), (1, 0), (2, 2)) else 3]))
+            mu.mem_write(w + 0x1C, struct.pack("<I", yellow if (n, i) == (0, 3) else 0xFFFFFF))
+            mu.mem_write(w + 0x2A, bytes([shown]))
+            mu.mem_write(w + 0x2C, bytes(4))
+        mu.mem_write(cat_icons + 0x24 * i, struct.pack("<I", 470))
+        mu.mem_write(cat_icons + 0x24 * i + 0xC, struct.pack("<2i", 25, 25 + 39 * i))
+        mu.mem_write(cat_icons + 0x24 * i + 0x20, bytes(4))
+    mu.mem_write(lp.VA + lp.OLD_MODELS_AT, struct.pack("<I", OLD | 1))
+    mu.mem_write(lp.VA + lp.GRID_AT, struct.pack("<I", 1))
+    px = lambda x, y: struct.unpack("<H", mu.mem_read(FB0 + 2 * (y * 800 + x), 2))[0]
+    xy = lambda w, o: struct.unpack("<2i", mu.mem_read(w + o, 8))
+
+    def paint():
+        mu.ctl_flush_tb()
+        assert f.call(lp.VA + lp.MODELS_AT, FB0, 0, 0, count=400_000_000) == 0x77
+
+    mu.mem_write(FB0, bytes(768000))
+    paint()
+    assert xy(models + 0x30 * 3, 8) == (524, 181) and xy(cats + 0x30 * 3, 8) == (40, 162)
+    assert xy(types + 0x30, 8) == (516, 12) and xy(cat_icons + 0x24 * 7, 0xC) == (18, 302)
+    assert (px(360, 2), px(700, 53)) == (bar, bar), "the bar"
+    white = 0x7FFF
+    assert any(px(x, y) == white for y in range(14, 42) for x in range(44, 240)), "no title"
+    assert (px(404 + 20, 13), px(502 + 20, 13)) == (rail, bar), "the chosen type's pill alone"
+    assert (px(20, 163), px(4, 176)) == (tint, full), "the category's pill in the rail"
+    cell = lambda i: (176 + 156 * (i >> 1), 58 + 144 * (i & 1))
+    for i in range(7):
+        x, y = cell(i)
+        ground = tint if i == 2 else card
+        assert (px(x + 20, y + 4), px(x, y + 60)) == (ground, full if i == 2 else card), ("card", i)
+        assert any(px(x + k, y + j) == white for j in range(84, 138) for k in range(4, 148)), ("no name", i)
+        assert not any(px(x + k, y + j) == 0 for j in range(12, 130, 7) for k in range(4, 148)), ("a black pixel", i)
+    x, y = cell(2)
+    assert (px(x + 40 + 36, y + 8 + 36), px(x + 40 + 4, y + 8 + 4)) == (0x7C00, tint), "the picture, twice as large"
+    x, y = cell(7)
+    assert px(x + 20, y + 20) == 0, "a card for a hidden row"
+    mu.mem_write(FB0 + 2 * (25 * 800 + 600), struct.pack("<H", white) * 4)  # a name the stock left on the bar
+    paint()
+    assert px(601, 25) == bar, "a leftover on the bar"
+    assert any(px(x, y) == white for y in range(14, 42) for x in range(404, 498)), "no type name"
+    once = bytes(mu.mem_read(FB0, 768000))
+    if shot:
+        from PIL import Image
+        im = Image.new("RGB", (800, 480))
+        im.putdata([((v >> 10 & 31) * 8, (v >> 5 & 31) * 8, (v & 31) * 8)
+                    for v in struct.unpack("<384000H", once)])
+        im.save(shot)
+    paint()
+    assert bytes(mu.mem_read(FB0, 768000)) == once, "a second paint changed the grid"
+    for j in range(150, 180):                                   # the stock draws a name over the third card
+        mu.mem_write(FB0 + 2 * (j * 800 + 524), bytes(2 * 200))
+        mu.mem_write(FB0 + 2 * (j * 800 + 540), struct.pack("<H", white))
+    paint()
+    assert bytes(mu.mem_read(FB0, 768000)) == once, "the stock's drawing stayed"
+    mu.mem_write(0x28700800 + 32 * 0, b"Noise Gate" + bytes(6))      # the list scrolls
+    paint()
+    assert bytes(mu.mem_read(FB0, 768000)) != once
+    mu.mem_write(lp.VA + lp.GRID_AT, bytes(4))
+    paint()
+    assert xy(models + 0x30 * 3, 8) == (524, 142) and xy(cats + 0x30 * 3, 8) == (50, 142)
+    assert xy(types + 0x30, 8) == (265, 64) and xy(cat_icons + 0x24 * 7, 0xC) == (25, 298)
+    print("model grid: bar, rail and eight cards; unchanged by a second paint, repaired after the stock; list restores")
+
+
 def screens(segs):
     """The home view hidden: every panel widget back where the stock puts it; shown: lifted again."""
     stock, f = Floor(segs, False), Floor(segs, True)
@@ -1048,5 +1147,6 @@ if __name__ == "__main__":
     titled_screens(segs)
     tuner_screen(segs)
     list_pictures(segs)
+    model_grid(segs, os.environ.get("GRID_SHOT"))
     dials(segs, sys.argv[2] if len(sys.argv) > 2 else None)
     print("OK")

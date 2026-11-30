@@ -45,7 +45,9 @@
  * pill, every model a card, the chosen one in the category's colour (lp_models, in that view's layer node). The knob
  * panel's title, moved back to its stock place as the list opens, clears from its old place down over the lowest rows
  * after they are drawn: the rectangle hook starts that clear under them. A model's picture (the block picture, found by
- * the row's name in the stock's model table) is at the left of its card, its name moved right of it.
+ * the row's name in the stock's model table) is at the left of its card, its name moved right of it. With GRID set the
+ * list is a grid instead: a title bar with the types, the categories in a rail, eight cards with each picture at twice its
+ * size over the name (the stock's own name texts are moved under the cards and painted over).
  *
  * Global Settings also gets the lifted panel with purple dials (lp_gs in its layer node's show / hide handler pointer,
  * GS_ON). Bypass and Controller Assign (the home view with their title shown) get the same purple dials.
@@ -103,6 +105,7 @@ typedef unsigned int u32;
 #define LIFTED R32(VA + 48)
 #define GS_ON R32(VA + 92)
 #define PL_ON R32(VA + 104)
+#define GRID R32(VA + 108)              /* 1: the model list as a grid of pictures */
 #define PL_TITLE_LIFT 354               /* the title row from y 359 into the preset list's header */
 #define SETTINGS_NODE 0x281753b8u       /* Global Settings' layer node: +0 bit 0 shown */
 #define C5(r, g, b) ((r) << 10 | (g) << 5 | (b))
@@ -129,7 +132,7 @@ __attribute__((naked, section(".text.entry"))) void entry(void)
 {
     __asm__("b.w hook_text\n b.w hook_image\n b.w hook_rect\n b.w hook_size\n b.w hook_slider\n b.w lp_present\n"
             " .word 0\n .word 0\n .word 0\n .word 0\n b.w lp_handler\n .word 0\n .word 1\n b.w hook_fill\n b.w lp_picture\n b.w lp_presets\n .word 0\n b.w lp_settings\n .word 0\n b.w lp_models\n .word 0\n b.w lp_gs\n .word 0\n .word 0\n"
-            " b.w lp_pl\n .word 0\n .word 0\n");
+            " b.w lp_pl\n .word 0\n .word 0\n .word 0\n");
 }
 
 /* the home view's rows 90, 162, 234, 306 (72 apart) -> 88, 149, 211, 272. The first stays at 88 or lower: the header
@@ -430,6 +433,8 @@ static void colours(void)
     }
 }
 
+static u16 blend(u16 under, u16 over, int a);
+
 static int category(void)
 {
     for (int i = 0; i < 8; i++)
@@ -438,11 +443,24 @@ static int category(void)
     return 0;
 }
 
-/* the model list's column side (0 categories, 1 types, 2 models) */
-static void column(int side, int *x, int *w)
+/* row i of side (0 categories, 1 types, 2 models): its box. As a grid: the categories in a narrow rail under a title
+ * bar, the types in the bar, the models in two lines of four cards, column after column. 0: it has none */
+FAR static int cell(int side, int i, int *x, int *y, int *w, int *h)
 {
-    *x = side == 0 ? 4 : side == 1 ? 252 : 472;
-    *w = side == 0 ? 240 : side == 1 ? 208 : 324;
+    if (!GRID) {
+        *x = side == 0 ? 4 : side == 1 ? 252 : 472;
+        *y = 22 + 39 * i;
+        *w = side == 0 ? 240 : side == 1 ? 208 : 324;
+        *h = 36;
+    } else if (side == 0) {
+        *x = 4, *y = 55 + 35 * i, *w = 166, *h = 34;
+    } else if (side == 1) {
+        *x = 404 + 98 * i, *y = 11, *w = 94, *h = 32;
+        return i < 4;
+    } else {
+        *x = 176 + 156 * (i >> 1), *y = 58 + 144 * (i & 1), *w = 152, *h = 140;
+    }
+    return 1;
 }
 
 /* row i of column side: its colour (0: none) and its edge's */
@@ -489,10 +507,10 @@ __attribute__((used)) static void fill(u32 *regs)
             }
             colours();
             for (int i = 0; i < 8; i++)
-                for (int side = 0; side < 3; side++) {
+                for (int side = 0; side < (GRID ? 2 : 3); side++) {     /* a grid card is drawn anew instead */
                     u16 e;
-                    column(side, &bx, &bw);
-                    if (inside(x, y, w, h, bx + 2, 23 + 39 * i, bw - 4, 34))
+                    int by0, bh;
+                    if (cell(side, i, &bx, &by0, &bw, &bh) && inside(x, y, w, h, bx + 2, by0 + 1, bw - 4, bh - 2))
                         regs[7] = C888(model_ground(side, i, &e));
                 }
         }
@@ -819,57 +837,247 @@ NEAR static void thumb(u16 *p, const volatile u16 *src, u16 ground)
         }
 }
 
-/* each shown model's picture at the left of its card; looked up when the row's name changes */
+#define MIX(a, b) ((u16)((((a) & 0x7bde) >> 1) + (((b) & 0x7bde) >> 1) + ((a) & (b) & 0x0421)))
+
+/* a 36-pixel picture at twice its size on ground, the pixels between its own halfway */
+NEAR static void enlarge(u16 *p, const volatile u16 *src, u16 ground)
+{
+    for (int j = 0; j < 72; j++, p += 800)
+        for (int i = 0; i < 72; i++) {
+            int x = i >> 1, y = j >> 1, x1 = x + (i & 1 && x < 35), y1 = y + (j & 1 && y < 35);
+            u16 a = src[36 * y + x], b = src[36 * y + x1], c = src[36 * y1 + x], d = src[36 * y1 + x1];
+            a = a ? a : ground;
+            b = b ? b : ground;
+            c = c ? c : ground;
+            d = d ? d : ground;
+            u16 top = MIX(a, b), bottom = MIX(c, d);
+            p[i] = MIX(top, bottom);
+        }
+}
+
+NEAR static void plain(u16 *p, int w, int h, u16 c)
+{
+    for (int j = 0; j < h; j++, p += 800)
+        for (int i = 0; i < w; i++)
+            p[i] = c;
+}
+
+/* a glyph's pixels (4 bits each, 8 a word) in white over ground */
+NEAR static void glyph(u16 *p, const volatile u32 *bits, int wide, int rows, u16 ground)
+{
+    for (int j = 0; j < rows; j++, p += 800, bits += (wide + 7) / 8)
+        for (int k = 0; k < wide; k++) {
+            int v = (int)(bits[k >> 3] >> 4 * (k & 7) & 15);
+            if (v)
+                p[k] = blend(ground, C5(31, 31, 31), v);
+        }
+}
+
+#define SNAPSHOT_SIZE 1                 /* the header font's atlas the grid writes with: condensed, all of ASCII */
+
+/* the first of n characters at s that fit wide pixels, and their width */
+FAR static int fits(u32 s, int n, int wide, int *width)
+{
+    u32 atlas = FONT + R32(FONT + 24 + 4 * SNAPSHOT_SIZE);
+    int k = 0, at = 0;
+    for (; k < n; k++) {
+        int c = R8(s + k), a = R8(atlas + 4 + 8 * (c >= 32 && c < 127 ? c - 32 : 31));
+        if (at + a > wide)
+            break;
+        at += a;
+    }
+    *width = at;
+    return k;
+}
+
+/* n characters at s in one line, its capitals' middle on row y, left end at x */
+FAR static void line_of(u16 *fb, u32 s, int n, int x, int y, u16 ground)
+{
+    u32 atlas = FONT + R32(FONT + 24 + 4 * SNAPSHOT_SIZE);
+    int top = y - R8(FONT + 16 + SNAPSHOT_SIZE);
+    for (int k = 0; k < n; k++) {
+        int c = R8(s + k);
+        u32 g = atlas + 4 + 8 * (c >= 32 && c < 127 ? c - 32 : 31);
+        int row = top + R8(g + 2);
+        if (row >= 0 && row + R8(g + 3) <= 480 && x >= 0 && x + R8(g + 1) <= 800)
+            glyph(fb + row * 800 + x, (const volatile u32 *)(FONT + R32(g + 4)), R8(g + 1), R8(g + 3), ground);
+        x += R8(g);
+    }
+}
+
+/* a model's name centred under its picture, in two lines if it must (cut at a space), what does not fit left off */
+FAR static void card_name(u16 *fb, u32 s, int x, int y, u16 ground)
+{
+    int n = 0, width, cut = 0;
+    if (R32(FONT) != 0x3546414c)
+        return;
+    while (n < 25 && R8(s + n))
+        n++;
+    if (fits(s, n, 144, &width) == n) {
+        line_of(fb, s, n, x + 76 - width / 2, y + 108, ground);
+        return;
+    }
+    int most = fits(s, n, 144, &width);
+    for (int k = 1; k <= most; k++)
+        if (R8(s + k) == ' ')
+            cut = k;
+    int first = cut ? cut : most, from = cut ? cut + 1 : most;
+    fits(s, first, 144, &width);
+    line_of(fb, s, first, x + 76 - width / 2, y + 94, ground);
+    int second = fits(s + from, n - from, 144, &width);
+    line_of(fb, s + from, second, x + 76 - width / 2, y + 122, ground);
+}
+
+/* row i's name, hashed, and its picture, looked up when the name changes; 0: no name */
+FAR static u32 row_name(int i, u32 *hash)
+{
+    u32 s = R32(MODELS + 0x30 * i), h = 5381;
+    if (s - 0x28000000 >= 0x2000000)
+        return 0;
+    for (int j = 0; j < 26 && R8(s + j); j++)
+        h = h * 33 + R8(s + j);
+    if (named[i] != h) {
+        named[i] = h;
+        pictured[i] = picture_of_name(s);
+    }
+    *hash = h;
+    return s;
+}
+
+/* each shown model's picture at the left of its card */
 FAR static void model_pictures(u16 *fb)
 {
     for (int i = 0; i < 8; i++) {
         u16 e, ground = model_ground(2, i, &e);
-        u32 s = R32(MODELS + 0x30 * i), hash = 5381;
-        if (!ground || s - 0x28000000 >= 0x2000000)
-            continue;
-        for (int j = 0; j < 26 && R8(s + j); j++)
-            hash = hash * 33 + R8(s + j);
-        if (named[i] != hash) {
-            named[i] = hash;
-            pictured[i] = picture_of_name(s);
-        }
-        thumb(fb + (24 + 39 * i) * 800 + 484, (const volatile u16 *)pictured[i], ground);
+        u32 hash;
+        if (ground && row_name(i, &hash))
+            thumb(fb + (24 + 39 * i) * 800 + 484, (const volatile u16 *)pictured[i], ground);
     }
 }
 
-/* the model names right of their pictures: each while it is where the stock has it */
-FAR static void place_names(void)
+static u32 carded[2][8] __attribute__((section(".data"))) = { { 0 } };  /* what each frame's grid card shows */
+
+/* the grid's cards, each anew when its model or choice changed or the stock drew over it (black inside it) */
+FAR static void model_grid(u16 *fb, int n)
 {
     for (int i = 0; i < 8; i++) {
-        u32 w = MODELS + 0x30 * i;
-        if (R32(w + 8) == NAME_STOCK && R32(w + 0xc) == 25u + 39 * i) {
-            ((void (*)(void))0x2808ee39)();
-            set(w, TEXT, NAME_X, 25 + 39 * i);
-            ((void (*)(void))0x2808ee45)();
-        }
+        int x, y, w, h;
+        cell(2, i, &x, &y, &w, &h);
+        u16 edge, ground = model_ground(2, i, &edge);
+        u32 hash = 0, s = ground ? row_name(i, &hash) : 0;
+        u32 now = (hash * 31 + ground) * 31 + edge + 1;
+        volatile u16 *p = fb + y * 800 + x;
+        int over = 0;
+        for (int j = 10; ground && !over && j < h - 4; j += 12)
+            over = holes(p + j * 800 + 4, w - 8);
+        if (carded[n][i] == now && !over && (ground ? p[12 * 800 + 4] : !p[12 * 800 + 4]))
+            continue;
+        carded[n][i] = now;
+        plain(fb + (y - 2) * 800 + x - 4, w + (i < 6 ? 4 : 8), h + 4, 0);   /* and the gaps round it */
+        if (!ground)
+            continue;
+        rounded(fb, x, y, w, h, ground, edge, 0);
+        if (!s)
+            continue;
+        if (pictured[i])
+            enlarge(fb + (y + 8) * 800 + x + 40, (const volatile u16 *)pictured[i], ground);
+        card_name(fb, s, x, y, ground);
     }
 }
 
-/* the model list's paint, then its cards and pictures */
+/* the grid's title and the types' names over the bar and the chosen type's pill (its rounded corners, left black by the
+ * pill's drawing, take the bar's colour) */
+FAR static void grid_bar(u16 *fb)
+{
+    bar(fb, BAR_ROWS - 1);
+    mark(fb);
+    if (R32(FONT) != 0x3546414c)
+        return;
+    static const char title[] = "Change model";
+    line_of(fb, (u32)title, 12, 44, 27, TOPBAR);
+    for (int i = 0; i < 4; i++) {
+        u32 w = TYPES + 0x30 * i, s = R32(w);
+        if (R8(w + 0x2a) != 1 || s - 0x28000000 >= 0x2000000)
+            continue;
+        u16 edge, ground = model_ground(1, i, &edge);
+        int n = 0, width;
+        while (n < 16 && R8(s + n))
+            n++;
+        n = fits(s, n, 90, &width);
+        line_of(fb, s, n, 451 + 98 * i - width / 2, 27, ground ? ground : TOPBAR);
+    }
+}
+
+static void place_models(void);
+
+#define CATEGORY_ICONS 0x28189164u      /* eight pictures, 0x24 apart: +0xc x, +0x10 y */
+#define MODEL_ARROWS 0x28188f9cu        /* the columns' scroll arrows and the chosen ones' marks, six pictures */
+#define TYPE_ICONS 0x281893ecu
+
+/* the model list's widgets where the shown layout has them: each is set when it is elsewhere. Before each of the list's
+ * paints, and with the frames shown: the stock draws some names before the first paint */
+FAR static void place_models(void)
+{
+    ((void (*)(void))0x2808ee39)();
+    for (int i = 0; i < 8; i++) {
+        int low = 25 + 39 * i, grid = GRID != 0;
+        for (int k = 0; k < 4; k++) {
+            u32 w = k == 0 ? MODELS + 0x30 * i : k == 1 ? CATEGORIES + 0x30 * i : k == 2 ? TYPES + 0x30 * i
+                    : CATEGORY_ICONS + 0x24 * i;
+            int kind = k < 3 ? TEXT : IMAGE;
+            int x = k == 0 ? NAME_X : k == 1 ? (grid ? 40 : 50) : k == 2 ? 265 : grid ? 18 : 25, y = low;
+            if (grid && k == 0)
+                y = 100 + 27 * i;                   /* out of the bar, under cards */
+            if (grid && (k == 1 || k == 3))
+                y = 57 + 35 * i;           /* the stock draws no further than row 335 there */
+            if (grid && k == 2 && i < 4)
+                x = 418 + 98 * i, y = 12;
+            if (R32(w) && ((int)R32(w + X_AT[kind]) != x || (int)R32(w + X_AT[kind] + 4) != y)) { /* built, elsewhere */
+                set(w, kind, (u32)x, y);
+                u32 sf = R32(w + SURFACE_AT[kind]);
+                if (w < sf && sf <= w + 0x400)
+                    ((void (*)(u32))0x2808ee29)(sf);    /* drawn again: the layout may have changed since it last was */
+            }
+        }
+    }
+    ((void (*)(void))0x2808ee45)();
+}
+
+/* the model list's paint, its widgets placed first, then its cards and pictures (or the title bar and the grid) */
 FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
 {
-    place_names();                              /* before the stock draws them */
+    place_models();
     u32 result = ((u32 (*)(u32, u32, u32, u32))R32(VA + 80))(frame, b, c, d);
     if (frame != FB0 && frame != FB0 + FB_SIZE)
         return result;
+    u16 *fb = (u16 *)frame;
+    int grid = GRID != 0;
     colours();
+    if (grid)
+        plain(fb, 800, BAR_ROWS - 1, TOPBAR);
     for (int i = 0; i < 8; i++)
-        for (int side = 0; side < 3; side++) {
-            int x, w, y = 22 + 39 * i;
+        for (int side = 0; side < 3 - grid; side++) {
+            int x, y, w, h;
             u16 e, col = model_ground(side, i, &e);
-            column(side, &x, &w);
-            volatile u16 *p = (u16 *)frame + y * 800 + x;
+            if (!cell(side, i, &x, &y, &w, &h) || (grid && side == 1 && !col))
+                continue;
+            volatile u16 *p = fb + y * 800 + x;
             /* the list draws its category picture and its arrow on black: their corners tell */
-            int hole = col && side < 2 && (!p[4 * 800 + (side ? 189 : 219)] || (!side && !p[4 * 800 + 8]));
+            /* in the grid's bar, just filled, the chosen type's pill is drawn every time */
+            int hole = col && side < 2 &&
+                       (grid ? side == 1 || holes(p + 8 * 800 + 3, w - 6) || holes(p + (h - 9) * 800 + 3, w - 6)
+                             : !p[4 * 800 + (side ? 189 : 219)] || (!side && !p[4 * 800 + 8]));
             if (hole || p[18 * 800 + 3] != col || p[18 * 800] != e || p[2 * 800 + w / 2] != col)
-                rounded((u16 *)frame, x, y, w, 36, col, e, side == 1 && col);
+                rounded(fb, x, y, w, h, col, e, !grid && side == 1 && col);
         }
-    model_pictures((u16 *)frame);
+    if (grid) {
+        grid_bar(fb);
+        model_grid(fb, frame != FB0);
+        plain(fb + 54 * 800, 800, 2, 0);        /* and the ends of the stock's lines above and below the cards */
+        plain(fb + 344 * 800 + 172, 628, 6, 0);
+    }
+    else
+        model_pictures(fb);
     return result;
 }
 
@@ -1021,7 +1229,9 @@ static void bridge(u16 *fb)
  * are drawn as hidden widgets (the stock then only passes on their cleared area) */
 __attribute__((used)) static void lp_picture(u32 canvas, u32 clip, u32 w)
 {
-    if (w - PL_ICONS < 8 * 0x24 || w == PL_ARROW) {
+    /* as a grid the model list's arrows and type pictures have no place */
+    if (w - PL_ICONS < 8 * 0x24 || w == PL_ARROW ||
+        (GRID && (w - MODEL_ARROWS < 6 * 0x24 || w - TYPE_ICONS < 8 * 0x24))) {
         u8 shown = R8(w + 0x1d);
         R8(w + 0x1d) = 0;
         stock_picture(canvas, clip, w);
@@ -1288,6 +1498,7 @@ __attribute__((used)) static void draw(u32 frame)
     if (n < 0)
         return;
     titled((u16 *)frame);
+    place_models();
     if (R8(STATE60) && R32(HOME_VIEW) == 1)
         bridge((u16 *)frame);
     int settings = R32(SETTINGS_NODE) & GS_ON;

@@ -4,6 +4,7 @@ undoes it.
   look_panel_live.py on       load the code (spare local SRAM), then hook the five widget setters and the frame present
   look_panel_live.py off      put the stock instructions and the old pointers back
   look_panel_live.py focus    shorten Focus View, if `on` came before its background was loaded
+  look_panel_live.py models grid|list    the model list's layout (open it again after)
   look_panel_live.py state    what is hooked, whether the code is as loaded, the drawing times
 
 Each setter's first 8 bytes become `ldr.w pc, [pc]; .word hook`, written with interrupts masked (floor_poke.patch_atomic).
@@ -85,7 +86,10 @@ PRESET_LIST = ((0x2818B0AC, 0x30, 8, "text", 8, 50), (0x2818B6F0, 0x30, 8, "text
                (0x2818B3E4, 0x24, 2, "image", 0xC, 350), (0x2818C0E0, 0x1C, 1, "rect", 4, 333))
 # the titles the module places on the other titled screens (m4/look_panel.c TITLES): stock x 4, y 4, height 50, style 4
 TITLES = (0x2819737C, 0x28188778, 0x2818A3DC, 0x2818C21C + 0x1720, 0x2818C21C + 0x1750)
-NAMES, NAME_X, NAME_STOCK = 0x28189FF4, 524, 483        # the model list's names, moved by the module
+# the model list's widgets the module places, eight of each (first, stride, kind, stock x; stock y 25 + 39 i): names,
+# categories, types, category pictures
+MODEL_WIDGETS = ((0x28189FF4, 0x30, "text", 483), (0x281897CC, 0x30, "text", 50), (0x28189C14, 0x30, "text", 265),
+                 (0x28189164, 0x24, "image", 25))
 KEPT = 24                                               # the module's words from here change while it runs (+24..+39)
 SEEN = 96 + 64 * 4 + 72                                 # and its tables (drawn dials, known widgets) and two words
 
@@ -223,13 +227,15 @@ def restore_titles(p, pk):
     reposition(p, pk, moves)
 
 
-def restore_names(p, pk):
-    """The model list's names the module moved right of their pictures, back where the stock has them."""
+def restore_models(p, pk):
+    """The model list's widgets the module moved (either layout), back where the stock has them."""
     moves = []
-    for i in range(8):
-        w = NAMES + 0x30 * i
-        if pk.read(w + 8, 8) == struct.pack("<2i", NAME_X, 25 + 39 * i) and is_widget(pk, w, "text"):
-            moves.append([w, NAME_STOCK, 25 + 39 * i, "text"])
+    for first, stride, kind, x in MODEL_WIDGETS:
+        at = 8 if kind == "text" else 0xC
+        for i in range(8):
+            w = first + stride * i
+            if pk.read(w + at, 8) != struct.pack("<2i", x, 25 + 39 * i) and is_widget(pk, w, kind):
+                moves.append([w, x, 25 + 39 * i, kind])
     reposition(p, pk, moves)
 
 
@@ -346,7 +352,7 @@ def switch(p, pk, mode, code, read_local, saved=None):
     p.patch_atomic(PROBE_AT, struct.pack("<I", PROBE_OLD))
     focus_height(p, pk, read_local, False)
     restore_titles(p, pk)
-    restore_names(p, pk)
+    restore_models(p, pk)
     if os.path.exists(saved or SAVED):
         with open(saved or SAVED) as f:
             reposition(p, pk, json.load(f))
@@ -357,7 +363,8 @@ def switch(p, pk, mode, code, read_local, saved=None):
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
-    if mode not in ("on", "off", "state", "focus"):
+    if mode not in ("on", "off", "state", "focus", "models") or \
+            (mode == "models" and sys.argv[2:3] not in (["grid"], ["list"])):
         sys.exit(__doc__)
     floor_poke.live()                                   # fail early without the build's addresses
     code = lp.build()                                   # slow: before the USB session opens
@@ -368,6 +375,12 @@ def main():
             if mode == "focus":
                 assert word(pk, PRESENT_LITERAL) == (lp.VA + lp.PRESENT_AT) | 1, "switch it on first"
                 print(focus_height(p, pk, header_live.read_local, True) or "Focus View stops above the title")
+                return
+            if mode == "models":
+                assert word(pk, PRESENT_LITERAL) == (lp.VA + lp.PRESENT_AT) | 1, "switch it on first"
+                pk.screen()
+                p.patch_atomic(lp.VA + lp.GRID_AT, struct.pack("<I", sys.argv[2] == "grid"))
+                print("model list:", sys.argv[2])
                 return
             if mode == "state":
                 for n, (at, _) in lp.HOOKS.items():
