@@ -31,7 +31,8 @@ LAYOUT = 0x280CE02C                     # the home knob panel's layout routine
 OLD, RET, SP = 0x20000200, 0x20000100, 0x20008000
 KEPT = [UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7, UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10,
         UC_ARM_REG_R11]
-STUBS = (0x2808EE38, 0x2808EE44, 0x2808EE28, 0x2808EE50, 0x28156C78)
+RAIL_PAINT = (0x2808E7BC, 0x2808E22C, 0x2808E810, 0x2808E27C)      # the stock's group draws the grid calls
+STUBS = (0x2808EE38, 0x2808EE44, 0x2808EE28, 0x2808EE50, 0x28156C78) + RAIL_PAINT
 
 
 def segments(path):
@@ -1023,6 +1024,25 @@ def model_grid(segs, shot=None):
     paint()
     assert not any(px(x + k, y + j) for j in range(0, 134, 3) for k in range(0, 146, 3)), "a name left in an empty place"
     assert not any(px(x + 90, y + k) for k in range(20, 40)), "a name left in an empty place"
+    # out of the category column the stock does not paint it: its pending rows are painted for it
+    drawn = []
+    hooks = [mu.hook_add(UC_HOOK_CODE, lambda m, a, *r: drawn.append((a, m.reg_read(UC_ARM_REG_R2) - 0x28188EB8)),
+                         begin=a, end=a + 1) for a in RAIL_PAINT]
+    want = [(0x2808E7BC, 0x50C), (0x2808E22C, 0xBD4), (0x2808E810, 0x50C), (0x2808E27C, 0xBD4)]
+    mu.mem_write(0x28175358, struct.pack("<I", 1))
+    mu.mem_write(lp.GRID_VALUE, struct.pack("<I", 1))
+    for column, expected in ((0, []), (1, want), (2, want)):
+        mu.mem_write(0x28188EB8 + 0x43, bytes([column]))
+        drawn.clear()
+        paint()
+        assert drawn == expected, ("the rail's paint", column, drawn)
+    mu.mem_write(lp.GRID_VALUE, bytes(4))
+    drawn.clear()
+    paint()
+    assert not drawn, ("the list's rail", drawn)
+    for h in hooks:
+        mu.hook_del(h)
+
     print("model grid: bar, rail and eight cards; unchanged by a second paint, repaired after the stock; list restores")
 
 

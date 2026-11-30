@@ -1526,6 +1526,19 @@ FAR static void model_pills(u16 *fb, int first)
         }
 }
 
+/* the category column's pictures and names, those the stock marked to be drawn again: its paint does this only with
+ * the joystick in that column, though it rewrites them (the rail scrolls back) on the way out of it */
+FAR static void paint_rail(u32 canvas)
+{
+    u32 pictures = KEYS_VIEW + 0x50c, names = KEYS_VIEW + 0xbd4;
+    ((void (*)(void))0x2808ee39)();
+    ((void (*)(u32, u32, u32))0x2808e7bd)(canvas, canvas, pictures);        /* cleared, */
+    ((void (*)(u32, u32, u32))0x2808e22d)(canvas, canvas, names);
+    ((void (*)(u32, u32, u32))0x2808e811)(canvas, canvas, pictures);        /* then drawn */
+    ((void (*)(u32, u32, u32))0x2808e27d)(canvas, canvas, names);
+    ((void (*)(void))0x2808ee45)();
+}
+
 /* the model list's paint, its widgets placed first, then its cards and pictures (or the title bar and the grid) */
 FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
 {
@@ -1537,6 +1550,8 @@ FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
         return result;
     u16 *fb = (u16 *)frame;
     int grid = GRID != 0;
+    if (grid && R8(KEYS_VIEW + 0x43))
+        paint_rail(frame);
     colours();
     if (grid)
         plain(fb, 800, BAR_ROWS - 1, TOPBAR);
