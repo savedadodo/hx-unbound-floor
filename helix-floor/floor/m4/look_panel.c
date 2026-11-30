@@ -55,6 +55,8 @@
  * Command Center, Global EQ, Rename and the two Assign screens get Global Settings' title bar, their titles placed and
  * sized like its (once, while a title is as the stock builds it); the Command Center a card behind each picture.
  *
+ * Global EQ: a curve estimated from its values in the place of the rack picture.
+ *
  * Tuner: its bars become rounded segments (greys bluish; lit colours stay) and the note sits on a card.
  *
  * On the home screen the selected block's picture (the installed build's block pictures, as on its tile) is drawn over
@@ -757,6 +759,144 @@ FAR static void tuner(u16 *fb)
         rounded(fb, 316, 12, 184, 156, CARD, CARD, 0);
 }
 
+/* Global EQ's curve, in the place of the stock's rack picture. The twelve values are global settings 0xbe..0xc9, 44
+ * bytes each, a float at +8: low, mid and high frequency, Q and gain, the cuts and the level; 0xcb: on. The curve is an
+ * estimate, in integers (no float routines here): octaves in 1/256 from the floats' own bits, gains in 1/256 dB */
+#define GEQ_VALUES 0x284e6998u
+#define GEQ_RACK 0x28188754u            /* the rack picture's widget: drawn as hidden */
+#define GEQ_STATE 0x29fa0000u           /* SDRAM the watch left alone: what each frame's columns show, a word each */
+#define PLOT_X 18
+#define PLOT_N 764
+#define PLOT_TOP 72
+#define PLOT_MID 202
+#define PLOT_END 333
+
+NEAR static void plain(u16 *p, int w, int h, u16 c);
+
+FAR static u32 geq_bits(int k) { return R32(GEQ_VALUES + 0x2c * k); }
+
+/* a float (0 or at least 2^-8) in 1/256 */
+FAR static int q8(u32 b)
+{
+    int e = (int)(b >> 23 & 255), m = (int)(b & 0x7fffff) | 0x800000, shift = 142 - e;
+    if (e < 119 || e > 149)
+        return 0;
+    int v = shift >= 0 ? m >> shift : m << -shift;
+    return b >> 31 ? -v : v;
+}
+
+/* log2 of a positive float in 1/256: its exponent and mantissa, the mantissa's bend put back */
+FAR static int octaves(u32 b)
+{
+    int m = (int)(b >> 15 & 255);
+    return (int)(b >> 15) - (127 << 8) + (m * (256 - m) * 88 >> 16);
+}
+
+/* what a cut takes at o octaves into it: nothing an octave before, 3 dB at it, then 12 dB an octave */
+FAR static int cut(int o)
+{
+    if (o <= -256)
+        return 0;
+    return o >= 256 ? 12 * o : 3 * (o + 256) * (o + 256) >> 8;
+}
+
+/* the curve's gain at f octaves */
+FAR static int gain(int f)
+{
+    int sum = q8(geq_bits(11));
+    for (int band = 0; band < 3; band++) {
+        int o = f - octaves(geq_bits(3 * band)), t = (o * q8(geq_bits(3 * band + 1)) >> 8) * 3 / 2;
+        t = t > 30000 ? 30000 : t < -30000 ? -30000 : t;
+        sum += q8(geq_bits(3 * band + 2)) * 65536 / (65536 + t * t);
+    }
+    if (q8(geq_bits(9)) >= 20 * 256)                    /* below 20 Hz the low cut is off, above 20 kHz the high one */
+        sum -= cut(octaves(geq_bits(9)) - f);
+    if (q8(geq_bits(10)) <= 20000 * 256)
+        sum -= cut(f - octaves(geq_bits(10)));
+    return sum;
+}
+
+FAR static int height(int db)
+{
+    int y = PLOT_MID - ((db * 17 + 256) >> 9);
+    return y < PLOT_TOP ? PLOT_TOP : y > PLOT_END - 2 ? PLOT_END - 2 : y;
+}
+
+/* one column: the grid, the area between the curve (rows from..to) and 0 dB shaded, the curve over it */
+NEAR static void column(u16 *p, int from, int to, int upright, u16 line, u16 shade)
+{
+    for (int y = PLOT_TOP - 2; y < PLOT_END + 1; y++) {
+        u16 c = CARD;
+        if (upright || y == PLOT_MID - 102 || y == PLOT_MID - 51 || y == PLOT_MID + 51 || y == PLOT_MID + 102)
+            c = C5(4, 5, 6);
+        if ((y >= from && y <= PLOT_MID) || (y <= to && y >= PLOT_MID))
+            c = shade;
+        if (y == PLOT_MID)
+            c = C5(8, 9, 11);
+        if (y >= from - 1 && y <= to + 1)
+            c = line;
+        p[(y - (PLOT_TOP - 2)) * 800] = c;
+    }
+}
+
+/* a band's dot: white rim, filled with c */
+NEAR static void dot(u16 *fb, int x, int y, u16 c)
+{
+    for (int j = -8; j <= 8; j++)
+        for (int i = -8; i <= 8; i++) {
+            int d = i * i + j * j;
+            if (d <= 68)
+                fb[(y + j) * 800 + x + i] = d > 40 ? C5(31, 31, 31) : c;
+        }
+}
+
+/* the card, then each column that changed or that the stock drew over, then the dots again if any column did */
+FAR static void geq_curve(u16 *fb, int n)
+{
+    volatile u32 *seen = (volatile u32 *)(GEQ_STATE + n * 4 * PLOT_N);
+    volatile u16 *card_at = fb + 64 * 800 + 14;
+    int fresh = card_at[0] != CARD || card_at[771] != CARD;
+    if (fresh) {
+        plain(fb + 60 * 800 + 8, 784, 285, 0);
+        rounded(fb, 10, 62, 780, 280, CARD, CARD, 0);
+    }
+    int on = R32(GEQ_VALUES + 0x2c * 13) & 255;
+    u16 line = on ? CHOSEN_EDGE : C5(14, 14, 17), shade = on ? C5(7, 5, 10) : C5(5, 5, 7);
+    int dx[3], dy[3], redrawn = 0;
+    for (int band = 0; band < 3; band++) {
+        int f = octaves(geq_bits(3 * band)), x = PLOT_X + (f - 1106) * PLOT_N / 2551;
+        dx[band] = x < PLOT_X + 8 ? PLOT_X + 8 : x > PLOT_X + PLOT_N - 9 ? PLOT_X + PLOT_N - 9 : x;
+        dy[band] = height(gain(f));
+        dy[band] = dy[band] < PLOT_TOP + 8 ? PLOT_TOP + 8 : dy[band] > PLOT_END - 10 ? PLOT_END - 10 : dy[band];
+    }
+    int before = height(gain(1106)), here = before;
+    for (int i = 0; i < PLOT_N; i++) {
+        int x = PLOT_X + i, next = i + 1 < PLOT_N ? height(gain(1106 + (i + 1) * 2551 / PLOT_N)) : here;
+        int a = (before + here) >> 1, b = (here + next) >> 1;     /* the curve joins the neighbouring columns */
+        int from = a < here ? a : here, to = a > here ? a : here;
+        from = b < from ? b : from;
+        to = b > to ? b : to;
+        u32 key = (u32)from << 20 ^ (u32)to << 10 ^ on;
+        for (int band = 0; band < 3; band++)
+            if ((u32)(x - dx[band] + 8) <= 16)
+                key = key * 31 + (u32)(dy[band] * 32 + x - dx[band] + 8);
+        volatile u16 *p = fb + x;
+        if (fresh || seen[i] != key || !p[PLOT_TOP * 800] || !p[140 * 800] || !p[196 * 800] || !p[250 * 800] ||
+            !p[(PLOT_END - 2) * 800]) {
+            /* the frequencies 50, 100, 200, 500 Hz, 1, 2, 5, 10 kHz: lines every so many columns from 20 Hz */
+            int upright = i == 101 || i == 178 || i == 254 || i == 356 || i == 433 || i == 509 || i == 611 || i == 687;
+            column(fb + (PLOT_TOP - 2) * 800 + x, from, to, upright, line, shade);
+            seen[i] = key;
+            redrawn = 1;
+        }
+        before = here;
+        here = next;
+    }
+    if (redrawn)
+        for (int band = 0; band < 3; band++)
+            dot(fb, dx[band], dy[band], line);
+}
+
 /* the title bar on the other titled screens, the Command Center's cards, the tuner */
 FAR static void titled(u16 *fb)
 {
@@ -769,6 +909,8 @@ FAR static void titled(u16 *fb)
         command_cards(fb);
     if (R32(TUNER_NODE) & 1)
         tuner(fb);
+    if (R32(GEQ_NODE) & 1)
+        geq_curve(fb, fb != (u16 *)FB0);
 }
 
 FAR __attribute__((used)) static u32 lp_settings(u32 frame, u32 b, u32 c, u32 d)
@@ -1230,7 +1372,7 @@ static void bridge(u16 *fb)
 __attribute__((used)) static void lp_picture(u32 canvas, u32 clip, u32 w)
 {
     /* as a grid the model list's arrows and type pictures have no place */
-    if (w - PL_ICONS < 8 * 0x24 || w == PL_ARROW ||
+    if (w - PL_ICONS < 8 * 0x24 || w == PL_ARROW || w == GEQ_RACK ||
         (GRID && (w - MODEL_ARROWS < 6 * 0x24 || w - TYPE_ICONS < 8 * 0x24))) {
         u8 shown = R8(w + 0x1d);
         R8(w + 0x1d) = 0;

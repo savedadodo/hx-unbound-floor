@@ -670,7 +670,7 @@ def titled_screens(segs):
         assert (px(360, 2), px(700, 54), px(700, 55), px(60, 25)) == (want, want, 0, 0x7FFF), ("bar", node)
         assert px(14, 17) == (21 << 10 | 14 << 5 | 28 if node else 0), ("mark", node)
         if node != command:
-            assert px(20, 100) == 0, "cards off the Command Center"
+            assert node == geq or px(20, 100) == 0, "cards off the Command Center"     # Global EQ has its curve
             continue
         assert (px(43, 124), px(20, 100), px(3, 124), px(2, 124)) == (0x7FFF, picked, edge, 0), "the chosen card"
         assert (px(108, 100), px(91, 124)) == (card, card)
@@ -908,6 +908,80 @@ def model_grid(segs, shot=None):
     assert xy(models + 0x30 * 3, 8) == (524, 142) and xy(cats + 0x30 * 3, 8) == (50, 142)
     assert xy(types + 0x30, 8) == (265, 64) and xy(cat_icons + 0x24 * 7, 0xC) == (25, 298)
     print("model grid: bar, rail and eight cards; unchanged by a second paint, repaired after the stock; list restores")
+
+
+def global_eq(segs, shot=None):
+    """Global EQ: a card with the curve of the twelve values, redrawn only where it changes or the stock drew over it."""
+    f = Floor(segs, True)
+    mu = f.mu
+    values, card = 0x284E6998, 2 << 10 | 3 << 5 | 4
+    purple, grey = 22 << 10 | 14 << 5 | 28, 14 << 10 | 14 << 5 | 17
+    for at in (0x28175328, 0x28175388, 0x28175340):
+        mu.mem_write(at, bytes(4))
+    mu.mem_write(0x281753A0, struct.pack("<I", 1))
+    flat = [110.0, .707, 0.0, 2000.0, .707, 0.0, 8000.0, .707, 0.0, 19.9, 20100.0, 0.0]
+
+    def put(v, on):
+        for k, x in enumerate(v):
+            mu.mem_write(values + 0x2C * k, struct.pack("<f", x))
+        mu.mem_write(values + 0x2C * 13, struct.pack("<I", on))
+
+    def run():
+        mu.ctl_flush_tb()
+        assert f.call(lp.VA + lp.PRESENT_AT, FB0, count=200_000_000) == 0x77
+        return struct.unpack("<384000H", mu.mem_read(FB0, 768000))
+
+    def rows(frame, x, colour):
+        return [y for y in range(72, 333) if frame[y * 800 + x] == colour]
+
+    mu.mem_write(FB0, bytes(768000))
+    put(flat, 0)
+    got = run()
+    for x in (30, 300, 400, 600, 770):           # clear of the three dots
+        line = rows(got, x, grey)
+        assert line and all(201 <= y <= 203 for y in line), ("flat", x, line)
+    assert got[70 * 800 + 30] == card and got[345 * 800 + 400] == 0
+    put(flat, 1)
+    got = run()
+    assert rows(got, 400, purple) and not rows(got, 400, grey), "on"
+    shaped = [110.0, .707, 6.0, 2000.0, .707, -9.0, 8000.0, 2.0, 3.0, 60.0, 12000.0, 0.0]
+    put(shaped, 1)
+    got = run()
+    import math
+    at = lambda hz: 18 + int(round(math.log10(hz / 20) / 3 * 764))
+    def wanted(hz):                                             # the same estimate, in floats
+        total = sum(g / (1 + (math.log2(hz / f0) * q * 1.5) ** 2) for f0, q, g in zip(*[iter(shaped[:9])] * 3))
+        for o in (math.log2(shaped[9] / hz), math.log2(hz / shaped[10])):
+            total -= 0 if o <= -1 else 12 * o if o >= 1 else 3 * (o + 1) ** 2
+        return 202 - total * 8.5
+    for hz in (30, 70, 110, 400, 1000, 2400, 5000, 8000, 10000, 15000):
+        line = rows(got, at(hz), purple)
+        assert line, ("no curve", hz)
+        assert min(line) - 8 <= max(72, min(331, wanted(hz))) <= max(line) + 8, ("height", hz, line, wanted(hz))
+    assert min(rows(got, 20, purple)) > 230, "the low cut"
+    assert min(rows(got, 778, purple)) > 215, "the high cut"
+    if shot:
+        from PIL import Image
+        im = Image.new("RGB", (800, 480))
+        im.putdata([((v >> 10 & 31) * 8, (v >> 5 & 31) * 8, (v & 31) * 8) for v in got])
+        im.save(shot)
+    once = bytes(mu.mem_read(FB0, 768000))
+    run()
+    assert bytes(mu.mem_read(FB0, 768000)) == once, "a second frame changed the curve"
+    for j in range(134, 258):                                   # the stock clears the rack's place
+        mu.mem_write(FB0 + 2 * (j * 800 + 190), bytes(840))
+    run()
+    assert bytes(mu.mem_read(FB0, 768000)) == once, "the cleared place stayed"
+    put(flat, 1)
+    got = run()
+    put(flat, 1)
+    mu.mem_write(FB0, bytes(768000))
+    fresh = run()
+    assert got[64 * 800:345 * 800] == fresh[64 * 800:345 * 800], "redrawn in parts, unlike redrawn whole"
+    mu.mem_write(0x281753A0, bytes(4))
+    mu.mem_write(FB0, bytes(768000))
+    assert not any(run()), "drawn off Global EQ"
+    print("global EQ: the curve follows the values, redrawn in parts, only on its screen")
 
 
 def screens(segs):
@@ -1148,5 +1222,6 @@ if __name__ == "__main__":
     tuner_screen(segs)
     list_pictures(segs)
     model_grid(segs, os.environ.get("GRID_SHOT"))
+    global_eq(segs, os.environ.get("GEQ_SHOT"))
     dials(segs, sys.argv[2] if len(sys.argv) > 2 else None)
     print("OK")
