@@ -1070,6 +1070,60 @@ def model_grid(segs, shot=None):
     for h in hooks:
         mu.hook_del(h)
 
+    # the pickers: a split's cards move left / right too and their names sit centred; an input's rows the whole width
+    mu.mem_write(0x28175358, struct.pack("<I", 1))
+    mu.mem_write(lp.GRID_VALUE, struct.pack("<I", 1))
+    mu.mem_write(0x281043E8, bytes.fromhex("00207047"))
+    mu.mem_write(0x28188EB8 + 0x43, bytes([4]))
+    mu.mem_write(FB0, bytes(768000))
+    for yy in range(66, 80):
+        mu.mem_write(FB0 + 2 * (yy * 800 + 300), struct.pack("<H", white) * 20)  # a name's letters past the rail
+    for i in range(8):
+        mu.mem_write(cats + 0x30 * i + 0x2A, bytes([1]))
+        mu.mem_write(cats + 0x30 * i + 0x18, bytes([1 if i == 0 else 3]))
+        mu.mem_write(cats + 0x30 * i + 0x1C, struct.pack("<I", 0xFFFFFF))
+    mu.mem_write(0x28188EB8 + 0x47, bytes([0]))
+    mu.mem_write(lh.FONT_VA, lh.font_blob())
+    paint()
+    assert px(300, 72) == white, "an input's name cleared away"
+    assert px(793, 70) != 0 and px(2, 70) != 0, ("the chosen input's pill not the whole width", px(793, 70))
+    track, thumb = 4 << 10 | 4 << 5 | 6, 15 << 10 | 15 << 5 | 19
+    assert (px(797, 58), px(797, 315)) == (thumb, track), ("the inputs' place", px(797, 58), px(797, 315))
+    mu.mem_write(0x28188EB8 + 0x47, bytes([9]))
+    paint()
+    assert (px(797, 58), px(797, 315)) == (track, thumb), "the place did not move"
+    mu.mem_write(0x28188EB8 + 0x43, bytes([2]))                  # the models: both columns' places, the page
+    mu.mem_write(0x28188EB8 + 0x47, bytes([0]))
+    mu.mem_write(0x28188EB8 + 0x4F, bytes([3, 0, 0, 0]))
+    mu.mem_write(0x28188EB8 + 0x49, bytes([0]))
+    mu.mem_write(0x281B8930 + 4, struct.pack("<i", 400))
+    mu.mem_write(0x281B8930 + 0xC, struct.pack("<i", 400))       # the page marker: the second of two
+    paint()
+    assert (px(196, 58), px(196, 315)) == (thumb, track), "the categories' place"
+    assert (px(797, 61), px(797, 330)) == (thumb, track), "the models' place"
+    assert any(px(xx, yy) for yy in range(319, 334) for xx in range(30, 132)), "no page number"
+    mu.mem_write(0x281B8930 + 0xC, struct.pack("<i", 800))       # one page: gone
+    paint()
+    assert not any(px(xx, yy) for yy in range(318, 335) for xx in range(2, 132)), "a page number with one page"
+    # Focus View reads off while the paint of an empty block runs, and only then
+    settings, seen_ = 0x28701F00, []
+    mu.mem_write(lp.VA + lp.SETTINGS_BYTES_AT, struct.pack("<I", settings))
+    mu.mem_write(lp.VA + lp.OLD_HOME_AT, struct.pack("<I", OLD | 1))
+    hook = mu.hook_add(UC_HOOK_CODE, lambda m, *a: seen_.append(m.mem_read(settings + 2, 1)[0]), begin=OLD, end=OLD + 1)
+    mu.mem_write(0x28114A1C, bytes.fromhex("7047"))
+    mu.mem_write(0x28148CCC, bytes.fromhex("00207047"))          # the block's description: found; filled by the hook
+    for pid, focus, during in ((0xFFFFFFFF, 1, 0), (12, 1, 1), (0xFFFFFFFF, 0, 0)):
+        raw = struct.pack("<I", pid)                              # the preset id: bytes 1..4 of it
+        h2 = mu.hook_add(UC_HOOK_CODE, lambda m, *a, raw=raw: m.mem_write(m.reg_read(UC_ARM_REG_R2), bytes(1) + raw + bytes(3)),
+                         begin=0x28148CCC, end=0x28148CCC)
+        mu.mem_write(settings + 2, bytes([focus]))
+        seen_.clear()
+        mu.ctl_flush_tb()
+        assert f.call(lp.VA + lp.HOME_AT, FB0, 0, 0, count=1_000_000) == 0x77
+        mu.hook_del(h2)
+        assert (seen_, mu.mem_read(settings + 2, 1)[0]) == ([during], focus), ("Focus View", pid, focus, seen_)
+    mu.hook_del(hook)
+    print("pickers, places, page number, Focus View on an empty block")
     print("model grid: bar, rail and eight cards; unchanged by a second paint, repaired after the stock; list restores")
 
 
@@ -1205,6 +1259,22 @@ def list_dials(segs):
         mu.ctl_flush_tb()
         f.call(lp.VA + lp.HOOKS["picture"][1], FB0, 0, widget, count=100_000)
         assert bool(reached) == drawn, ("the meter's scale", ml, hex(widget), reached)
+    event(1)
+    mu.mem_write(0x28175358, struct.pack("<I", 1))               # the list shown
+    mu.mem_write(lp.GRID_VALUE, bytes(4))
+    paint_once = lambda: (mu.ctl_flush_tb(), f.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000))
+    mu.mem_write(FB0, bytes(768000))
+    paint_once()
+    paint_once()
+    box = lambda: bytes(b for yy in range(345, 377) for b in mu.mem_read(FB0 + 2 * (yy * 800 + 564), 144))
+    clean = box()
+    assert any(clean), "no dial on the list"
+    for yy in range(355, 373):                              # the meter's bar over the fifth dial, black round a line
+        mu.mem_write(FB0 + 2 * (yy * 800 + 564), struct.pack("<H", 0x2108 if yy in (369, 370) else 0) * 72)
+    paint_once()
+    assert box() == clean, "the meter's bar left on a dial"
+    mu.mem_write(0x28175358, bytes(4))
+    event(0)
     print("model list knobs: lifted and drawn as dials while shown, stock after")
 
 
@@ -1283,6 +1353,8 @@ def joystick(segs):
     assert press(down, 2, 19, top=12) == [] and press(down, 2, 16, top=12) == []
     mu.mem_write(0x280B2DD8, bytes.fromhex("00207047"))        # the favorites: ten of them
     mu.mem_write(0x280B20F0, bytes.fromhex("0a207047"))
+    assert press(left, 3) == [up] and press(right, 3) == [down] and press(down, 3) == [down], "the split's cards"
+    assert press(left, 4) == [left] and press(up, 5) == [up], "the inputs' and outputs' keys are the stock's"
     assert press(left, 6, 3) == [up] and press(left, 6, 4) == [left] and press(up, 6, 2) == []
     assert press(down, 6, 1) == [down] and got[0][2:] == (4, 0), got
     assert press(up, 6, 6) == [up] and got[0][2:] == (3, 0), got

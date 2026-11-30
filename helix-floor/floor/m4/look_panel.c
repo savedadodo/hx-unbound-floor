@@ -151,7 +151,8 @@ __attribute__((naked, section(".text.entry"))) void entry(void)
 {
     __asm__("b.w hook_text\n b.w hook_image\n b.w hook_rect\n b.w hook_size\n b.w hook_slider\n b.w lp_present\n"
             " .word 0\n .word 0\n .word 0\n .word 0\n b.w lp_handler\n .word 0\n .word 1\n b.w hook_fill\n b.w lp_picture\n b.w lp_presets\n .word 0\n b.w lp_settings\n .word 0\n b.w lp_models\n .word 0\n b.w lp_gs\n .word 0\n .word 0\n"
-            " b.w lp_pl\n .word 0\n .word 0\n b.w lp_text\n .word 0\n b.w lp_ml\n .word 0\n .word 0\n b.w lp_keys\n .word 0\n b.w lp_pkeys\n .word 0\n");
+            " b.w lp_pl\n .word 0\n .word 0\n b.w lp_text\n .word 0\n b.w lp_ml\n .word 0\n .word 0\n b.w lp_keys\n .word 0\n b.w lp_pkeys\n .word 0\n"
+            " b.w lp_home\n .word 0\n .word 0\n");
 }
 
 /* the home view's rows 90, 162, 234, 306 (72 apart) -> 88, 149, 211, 272. The first stays at 88 or lower: the header
@@ -378,6 +379,9 @@ FAR __attribute__((used)) static u32 lp_ml(u32 event, u32 shown, u32 view)
  * its place and sends the stock the keys it knows, with the choice moved first where one step is not enough. Keys 8 up,
  * 9 down, 10 left, 11 right; turning the joystick is another routine, one step at a time, left as it is. */
 enum { UP = 8, DOWN, LEFT, RIGHT };
+#define SPLITS 3                        /* the model list's columns for the pickers of a split, an input and an output */
+#define INPUTS 4
+#define OUTPUTS 5
 #define KEYS_SLOT 0x28188edcu           /* the model list view's key routine: set once the list has shown */
 #define KEYS_STOCK 0x280cb231u
 #define KEYS_VIEW 0x28188eb8u           /* that view: +0x43 the column the joystick is in */
@@ -425,6 +429,10 @@ FAR __attribute__((used)) static void lp_keys(u32 event, u32 view)
 {
     u32 old = KEYS_STOCK;
     int key = R8(event + 1), col = R8(view + 0x43);
+    if (GRID && R32(event + 4) == 1 && col == SPLITS && (key == LEFT || key == RIGHT)) {
+        send(old, event, view, key == LEFT ? UP : DOWN, 1);
+        return;
+    }
     if (!GRID || R32(event + 4) != 1 || key < UP || key > RIGHT || (col > 2 && col != 6)) {
         send(old, event, view, key, 1);
         return;
@@ -630,7 +638,7 @@ FAR static int cell(int side, int i, int *x, int *y, int *w, int *h)
         *w = side == 0 ? 240 : side == 1 ? 208 : 324;
         *h = 36;
     } else if (side == 0) {
-        *x = 2, *y = 55 + 33 * i, *w = 192, *h = 32;
+        *x = 2, *y = 55 + 33 * i, *w = R8(KEYS_VIEW + 0x43) >= INPUTS && R8(KEYS_VIEW + 0x43) <= OUTPUTS ? 792 : 192, *h = 32;
     } else if (side == 1) {
         *x = 200 + 149 * i, *y = 11, *w = 145, *h = 32;
         return i < 4;
@@ -833,27 +841,33 @@ FAR static void settings_cards(u16 *fb)
                                          * first row, rows, u32 place of its pixels (4 bits each, 8 a word) */
 #define MARKER 0x281b8930u              /* the knob panel's page marker, a rect widget: +4 x, +0xc width (800 / pages) */
 
-/* "Page n of m" right-aligned beside the knobs' title, in the font's small letters */
-FAR static void page_number(u16 *fb)
+NEAR static void plain(u16 *p, int w, int h, u16 c);
+
+/* "Page n of m" in the font's small letters, ending at right, its middle on row mid, over a black box from left to
+ * right + 2 and half rows each way; with one page nothing, or with `wipe` the box left black */
+FAR static void page_number(u16 *fb, int left, int right, int mid, int half, int wipe)
 {
     int x = (int)R32(MARKER + 4), w = (int)R32(MARKER + 0xc);
-    if (R32(FONT) != 0x3546414c || w < 89 || w > 400 || x < 0 || x >= 800)
+    if (R32(FONT) != 0x3546414c)
         return;
+    if (w < 89 || w > 400 || x < 0 || x >= 800) {
+        if (wipe)
+            plain(fb + (mid - half) * 800 + left, right + 2 - left, 2 * half, 0);
+        return;
+    }
     char s[] = "Page 1 of 2";
     s[5] = (char)('1' + (x + w / 2) / w);
     s[10] = (char)('0' + (800 + w / 2) / w);
     u32 atlas = FONT + R32(FONT + 24 + 4 * 4);
-    int at = 788;
+    int at = right;
     for (int i = 0; s[i]; i++)
         at -= R8(atlas + 4 + 8 * (s[i] - 32));
-    for (int j = 306; j < 332; j++)
-        for (int k = 660; k < 790; k++)
-            fb[j * 800 + k] = 0;
+    plain(fb + (mid - half) * 800 + left, right + 2 - left, 2 * half, 0);
     for (int i = 0; s[i]; i++) {
         u32 g = atlas + 4 + 8 * (s[i] - 32);
         int wide = R8(g + 1), rows = R8(g + 3);
         const volatile u32 *p = (const volatile u32 *)(FONT + R32(g + 4));
-        u16 *row = fb + (319 - R8(FONT + 16 + 4) + R8(g + 2)) * 800 + at;
+        u16 *row = fb + (mid - R8(FONT + 16 + 4) + R8(g + 2)) * 800 + at;
         for (int j = 0; j < rows; j++, row += 800, p += (wide + 7) / 8)
             for (int k = 0; k < wide; k++) {
                 int v = (int)(p[k >> 3] >> 4 * (k & 7) & 15), l = (v * 18 + 7) / 15;
@@ -1369,6 +1383,11 @@ static u32 inked[2][8] __attribute__((section(".data"))) = { { 0 } };   /* each 
 FAR static void model_grid(u16 *fb, int n)
 {
     int type, cat = listed(&type), column = R8(KEYS_VIEW + 0x43), preview = column < 2 && cat >= 0;
+    if (column == INPUTS || column == OUTPUTS) {            /* their names lie where the cards would */
+        for (int i = 0; i < 8; i++)
+            carded[n][i] = 0;
+        return;
+    }
     for (int i = 0; i < 8; i++) {
         int x, y, w, h;
         cell(2, i, &x, &y, &w, &h);
@@ -1428,7 +1447,7 @@ FAR static void model_grid(u16 *fb, int n)
         }
         ink = can ? C5(31, 31, 31) : C5(12, 12, 13);
         if (s)
-            card_name(fb, s, x, y, ground);
+            card_name(fb, s, x, column == SPLITS && !picture ? y - 28 : y, ground);   /* no picture: centred */
         ink = C5(31, 31, 31);
         inked[n][i] = marks(p, w, h);
     }
@@ -1550,7 +1569,8 @@ FAR static void model_pills(u16 *fb, int first)
             if (!cell(side, i, &x, &y, &w, &h) || (grid && side == 1))      /* the grid's types: buttons */
                 continue;
             /* the grid has no arrows: the joystick's column (categories, types) has its choice edged in purple */
-            if (grid && col && side == R8(KEYS_VIEW + 0x43) && R8((side ? TYPES : CATEGORIES) + 0x30 * i + 0x18) == BOLD)
+            int column = R8(KEYS_VIEW + 0x43), on = side == column || (!side && (column == INPUTS || column == OUTPUTS));
+            if (grid && col && on && R8((side ? TYPES : CATEGORIES) + 0x30 * i + 0x18) == BOLD)
                 e = CHOSEN_EDGE;
             volatile u16 *p = fb + y * 800 + x;
             /* the list draws its category picture and its arrow on black: their corners tell */
@@ -1567,6 +1587,8 @@ FAR static void model_pills(u16 *fb, int first)
 
 /* the category column's pictures and names, those the stock marked to be drawn again: its paint does this only with
  * the joystick in that column, though it rewrites them (the rail scrolls back) on the way out of it */
+FAR static void places(u16 *fb);
+
 FAR static void paint_rail(u32 canvas)
 {
     u32 pictures = KEYS_VIEW + 0x50c, names = KEYS_VIEW + 0xbd4;
@@ -1599,6 +1621,7 @@ FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
         grid_bar(fb);
         type_buttons(fb, frame != FB0);
         model_grid(fb, frame != FB0);
+        places(fb);
         plain(fb + 54 * 800, 800, 2, 0);        /* and the ends of the stock's lines above the cards */
     }
     else
@@ -2034,6 +2057,59 @@ NEAR static void untitle(u16 *fb)
     }
 }
 
+#define TRACK C5(4, 4, 6)
+#define THUMB C5(15, 15, 19)
+
+/* a thin bar h rows down from (x, y): where the shown of total items from first stand; black when all show */
+FAR static void position(u16 *fb, int x, int y, int h, int first, int total, int shown)
+{
+    if (total <= shown || total > 4000 || first < 0) {
+        plain(fb + y * 800 + x, 3, h, 0);
+        return;
+    }
+    int size = h * shown / total, at = h * first / total;
+    if (size < 12)
+        size = 12;
+    if (at > h - size || first + shown >= total)
+        at = h - size;
+    plain(fb + y * 800 + x, 3, h, TRACK);
+    plain(fb + (y + at) * 800 + x, 3, size, THUMB);
+}
+
+/* beside the grid's columns, as the stock's arrows told it: how far down the categories (or a picker's rows) and the
+ * models stand; under them the knobs' page */
+FAR static void places(u16 *fb)
+{
+    int type, cat = listed(&type), column = R8(KEYS_VIEW + 0x43), first = R8(KEYS_VIEW + 0x47);
+    if (column == INPUTS || column == OUTPUTS) {
+        position(fb, 796, 57, 260, first, column == INPUTS ? 17 : 13, 8);
+    } else if (column != SPLITS) {
+        position(fb, 195, 57, 260, first, CATEGORY_COUNT, 8);
+        int count = 0, from = column < 2 ? 0 : R8(KEYS_VIEW + 0x49);
+        if (column == 6)
+            count = FAVORITE_COUNT;
+        else if (cat >= 0)
+            count = (int)R32(MODEL_COUNTS + 4 * (4 * cat + type));
+        if (cat == FAVORITES && column < 2)
+            count = FAVORITE_COUNT;
+        position(fb, 796, 60, 272, from >> 2, (count + 3) >> 2, 2);     /* in lines of four, two shown */
+    }
+    page_number(fb, 2, 132, 326, 9, 1);      /* the box to the g's tail */
+}
+
+/* the level meter's bar (an input block's, beside the title it has no more) lies across the last two dials' rows and
+ * shows inside their boxes, where a dial draws nothing: such a dial is blacked and drawn whole again */
+FAR static void unmetered(u16 *fb, int n)
+{
+    for (int i = 4; i < 6; i++) {
+        u16 *row = fb + SLIDER_Y * 800 + DIAL_X(i);
+        if (R8(SLIDERS + 0x5c * i + 0x3d) == 1 && (row[1] || row[801])) {
+            plain(fb + DIAL_Y * 800 + DIAL_X(i), DIAL, SLIDER_Y - DIAL_Y + TRACK_LAST + 1, 0);
+            DRAWN &= ~(1u << (8 * n + i));
+        }
+    }
+}
+
 /* with every frame shown too: the stock paints only what it changed, so one of the two frames can keep an old pill */
 FAR static void keep_grid(u16 *fb, int n)
 {
@@ -2041,6 +2117,7 @@ FAR static void keep_grid(u16 *fb, int n)
     model_pills(fb, 0);
     type_buttons(fb, n);
     model_grid(fb, n);
+    places(fb);
 }
 
 __attribute__((used)) static void draw(u32 frame)
@@ -2057,7 +2134,7 @@ __attribute__((used)) static void draw(u32 frame)
         bridge((u16 *)frame);
     int settings = R32(SETTINGS_NODE) & GS_ON;
     if (settings)
-        page_number((u16 *)frame);
+        page_number((u16 *)frame, 660, 788, 319, 13, 0);
     /* Bypass and Controller Assign are the home view under another title, the knob panel raised: dials there too */
     if (R32(HOME_VIEW) == 1 && (R8(TITLES[3] + 0x2a) == 1 || R8(TITLES[4] + 0x2a) == 1))
         settings = 1;                   /* drawn as on the settings: no title picture, purple dials */
@@ -2077,8 +2154,11 @@ __attribute__((used)) static void draw(u32 frame)
         unthumb(fb, n);
     else
         thumbnail(fb, n);
-    if (list)
+    if (list) {
         untitle(fb);
+        unmetered(fb, n);
+        had = DRAWN >> (8 * n) & 63;
+    }
     for (int i = 0; i < 6; i++) {
         u32 s = SLIDERS + 0x5c * i;
         u32 *c = seen[n][i];                    /* what we drew, and a few of its pixels */
@@ -2135,6 +2215,33 @@ __attribute__((used)) static int grid_text(u32 id, const volatile u32 *value, ch
     if (size > 0)
         out[k] = 0;
     return 0;
+}
+
+FAR static int empty_selected(void)
+{
+    u32 spare, d[13];
+    for (int k = 0; k < 13; k++)
+        ((volatile u32 *)d)[k] = 0;
+    u32 id = SEL_BLOCK(&spare);
+    if (BLOCK_DESC(PRESET_OBJ(), id, d) < 0)
+        return 0;
+    return (d[0] >> 8 | (u32)((u8 *)d)[4] << 24) == 0xffffffffu;     /* no model in it */
+}
+
+/* in place of the home view's paint, which it calls: Focus View (the installed build's, the meter's settings byte 2)
+ * has no picture for an empty block and showed black where the paths are, so for such a paint it reads off: the paths
+ * are drawn, and the block chosen can be seen */
+FAR __attribute__((used)) static u32 lp_home(u32 a, u32 b, u32 c, u32 d)
+{
+    u32 settings = R32(VA + 152);
+    volatile u8 *focus = (volatile u8 *)(settings + 2);
+    int hidden = settings && *focus == 1 && empty_selected();
+    if (hidden)
+        *focus = 0;
+    u32 result = ((u32 (*)(u32, u32, u32, u32))R32(VA + 148))(a, b, c, d);
+    if (hidden && *focus == 0)                  /* pressed meanwhile: left as pressed */
+        *focus = 1;
+    return result;
 }
 
 /* in place of the value-text routine's first jump (the DSP meter's hook): ours for the switch, else that one */

@@ -321,6 +321,8 @@ def switch(p, pk, mode, code, read_local, saved=None):
     assert pk.read(PRESENT_LITERAL - 4, 4) == LDR_PC, "the present's entry is not the expected trampoline"
     slot = handler_slot(pk)
     handler, mine = word(pk, slot), (lp.VA + lp.HANDLER_AT) | 1
+    paint_slot, painting = slot - 4, (lp.VA + lp.HOME_AT) | 1       # the node's paint, beside its handler
+    paint = word(pk, paint_slot)
     paints = [word(pk, at) for at, *_ in PAINTS]
     for at, _, view, *_ in PAINTS:
         assert view is None or word(pk, at + 8) == view, f"not the expected view's node at {at:#x}"
@@ -339,7 +341,11 @@ def switch(p, pk, mode, code, read_local, saved=None):
         assert handler == HANDLER_STOCK, f"unexpected home view handler {handler:#x}"
         if word(pk, HOME_VIEW) != 1:
             sys.exit("show the main screen first (press Home)")
+        assert 0x10000000 <= paint < 0x10100000 and paint & 1 and paint != painting, \
+            f"unexpected home view paint {paint:#x}"
         code = bytearray(code)
+        struct.pack_into("<I", code, lp.OLD_HOME_AT, paint)
+        struct.pack_into("<I", code, lp.SETTINGS_BYTES_AT, floor_poke.live()["dm_cfg"])
         struct.pack_into("<I", code, 24, present)
         struct.pack_into("<I", code, lp.OLD_TEXT_AT, text)
         struct.pack_into("<I", code, lp.OLD_HANDLER_AT, handler)
@@ -364,6 +370,7 @@ def switch(p, pk, mode, code, read_local, saved=None):
             p.patch_atomic(lp.HOOKS[n][0], hook(n))
         p.patch_atomic(PRESENT_LITERAL, struct.pack("<I", ours))
         p.patch_atomic(slot, struct.pack("<I", mine))
+        p.patch_atomic(paint_slot, struct.pack("<I", painting))
         for at, _, _, mine_at, _ in PAINTS:
             p.patch_atomic(at, struct.pack("<I", (lp.VA + mine_at) | 1))
         reposition(p, pk, moves)
@@ -384,7 +391,14 @@ def switch(p, pk, mode, code, read_local, saved=None):
     assert handler in (mine, HANDLER_STOCK), f"the home view handler holds something else: {handler:#x}"
     assert probe in (PROBE_OLD, PROBE_NEW), f"unexpected probe {probe:#x}"
     wipe_check(p, pk, read_local)
+    old_paint = None
+    if paint == painting:
+        old_paint = struct.unpack("<I", read_local(p, pk, lp.VA + lp.OLD_HOME_AT, 4))[0]
+        assert 0x10000000 <= old_paint < 0x10100000 and old_paint & 1, f"the saved paint is not sane: {old_paint:#x}"
     pk.screen()
+    if old_paint is not None:
+        p.patch_atomic(paint_slot, struct.pack("<I", old_paint))
+        pk.screen()
     if handler == mine:                                 # first: nothing sets the panel again while it comes down
         p.patch_atomic(slot, struct.pack("<I", HANDLER_STOCK))
     for now, (at, stock, _, mine_at, _) in zip(paints, PAINTS):

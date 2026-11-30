@@ -42,6 +42,7 @@ GRID_ID = 118                   # the spare Global Setting the module reads: 1 (
 TEXT_AT, OLD_TEXT_AT = 108, 112                         # the value-text branch and the routine it goes on to
 ML_AT, OLD_ML_AT, ML_ON_AT = 116, 120, 124              # the model list's show / hide handler, the old one, shown
 KEYS_AT, PKEYS_AT = 128, 136                            # the model list's and the preset list's key routines
+HOME_AT, OLD_HOME_AT, SETTINGS_BYTES_AT = 144, 148, 152  # the home view's paint, the old one, the meter's settings
 GRID_VALUE = 0x284E80AC + 40 * GRID_ID + 0xC            # its value in the settings' store
 PRESENT_AT = 20                 # lp_present's branch
 HANDLER_AT, OLD_HANDLER_AT, LIFTED_AT = 40, 44, 48      # lp_handler's branch, the old handler, 1 while home is shown
