@@ -2,7 +2,7 @@
 
   python look_panel.py        writes m4/look_panel.bin, prints its size
 
-look_dial.h (generated; the dial's table goes to SDRAM): one quadrant of the dial, DIAL/2 square, indexed outward from
+look_dial.h (generated; the dial's table and the cards' face go to SDRAM): one quadrant of the dial, DIAL/2 square, indexed outward from
 the centre, drawn narrower by ASPECT so that it is round on the screen: bits 0..3 the ring's
 coverage, 4..7 the face's, 8..15 the angle from the vertical towards the side (0..64 of 256 a turn); and a quarter sine
 (0..64 of 256 a turn, in 1/16384) for the pointer.
@@ -23,6 +23,7 @@ FAR_VA = 0x29F90000             # the part in SDRAM: watched unchanged through u
 FAR_LIMIT = 0x10000
 FAR_BIN = os.path.join(HERE, "m4", "look_panel_far.bin")
 DIAL = 72
+NAME_PX, NAME_SQUEEZE = 23, 0.76    # the model list's cards' names: small enough that none reaches its picture
 ASPECT = 1.07                   # a screen pixel's width over its height (the dials looked stretched sideways on the unit)
 OUTER, WIDTH, FACE = 36.0, 5.0, 28.0
 FROM, LEN = 11, 25              # the pointer, from the centre
@@ -101,7 +102,27 @@ def face_rows():
     return out
 
 
+def name_face():
+    """The cards' names' atlas as words, laid out like the header font's (look_header.py) with the pixels' places from
+    its own start, and the row its capitals are centred on."""
+    import look_header as lh
+    a = lh.Atlas(NAME_PX, NAME_SQUEEZE)
+    body = bytearray(struct.pack("<HH", a.h, 0) + bytes(8 * 95))
+    for k in range(95):
+        adv, w, alpha = a.g[chr(lh.FIRST + k)]
+        ink = [i for i, v in enumerate(alpha) if v]
+        top, rows = (ink[0] // w, ink[-1] // w + 1 - ink[0] // w) if ink else (0, 0)
+        cut = max((i % w for i in ink), default=-1) + 1
+        struct.pack_into("<BBBBI", body, 4 + 8 * k, adv, cut, top, rows, len(body))
+        for j in range(top, top + rows):
+            row = alpha[j * w:j * w + cut]
+            for i in range(0, cut, 8):
+                body += struct.pack("<I", sum(v << 4 * n for n, v in enumerate(row[i:i + 8])))
+    return list(struct.unpack(f"<{len(body) // 4}I", body)), (a.ink("H")[1] + a.ink("H")[3]) // 2
+
+
 def header():
+    words, centre = name_face()
     t = [v for row in quadrant() for v in row]
     d = ", ".join(str(v) for v in sines())
     f = ", ".join("{ %d, %d }" % tuple(v) for v in face_rows())
@@ -113,7 +134,10 @@ def header():
             f"#define DIAL_ASPECT {round(ASPECT * 256)}\n"
             f"static const unsigned short dial_q[{len(t)}] __attribute__((section(\".far.q\"))) = "
             f"{{ {', '.join(map(str, t))} }};\n"
-            f"static const short dial_sin[65] = {{ {d} }};\n")
+            f"static const short dial_sin[65] = {{ {d} }};\n"
+            f"#define NAME_CENTRE {centre}\n"
+            f"static const unsigned int name_font[{len(words)}] __attribute__((section(\".far.font\"))) = "
+            f"{{ {', '.join(map(str, words))} }};\n")
 
 
 def parts(elf):

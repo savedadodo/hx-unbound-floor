@@ -1210,10 +1210,14 @@ NEAR static void glyph(u16 *p, const volatile u32 *bits, int wide, int rows, u16
 
 #define SNAPSHOT_SIZE 1                 /* the header font's atlas the grid writes with: condensed, all of ASCII */
 
+/* the face written with: 0, the header font's condensed atlas; else an atlas laid out like it, its pixels' places
+ * counted from its own start: the cards' smaller names (look_dial.h) */
+static u32 lettering __attribute__((section(".data"))) = 0;
+
 /* the first of n characters at s that fit wide pixels, and their width */
 FAR static int fits(u32 s, int n, int wide, int *width)
 {
-    u32 atlas = FONT + R32(FONT + 24 + 4 * SNAPSHOT_SIZE);
+    u32 atlas = lettering ? lettering : FONT + R32(FONT + 24 + 4 * SNAPSHOT_SIZE);
     int k = 0, at = 0;
     for (; k < n; k++) {
         int c = R8(s + k), a = R8(atlas + 4 + 8 * (c >= 32 && c < 127 ? c - 32 : 31));
@@ -1228,19 +1232,25 @@ FAR static int fits(u32 s, int n, int wide, int *width)
 /* n characters at s in one line, its capitals' middle on row y, left end at x */
 FAR static void line_of(u16 *fb, u32 s, int n, int x, int y, u16 ground)
 {
-    u32 atlas = FONT + R32(FONT + 24 + 4 * SNAPSHOT_SIZE);
-    int top = y - R8(FONT + 16 + SNAPSHOT_SIZE);
+    u32 atlas = lettering ? lettering : FONT + R32(FONT + 24 + 4 * SNAPSHOT_SIZE);
+    u32 base = lettering ? lettering : FONT;
+    int top = y - (lettering ? NAME_CENTRE : R8(FONT + 16 + SNAPSHOT_SIZE));
     for (int k = 0; k < n; k++) {
         int c = R8(s + k);
         u32 g = atlas + 4 + 8 * (c >= 32 && c < 127 ? c - 32 : 31);
         int row = top + R8(g + 2);
         if (row >= 0 && row + R8(g + 3) <= 480 && x >= 0 && x + R8(g + 1) <= 800)
-            glyph(fb + row * 800 + x, (const volatile u32 *)(FONT + R32(g + 4)), R8(g + 1), R8(g + 3), ground);
+            glyph(fb + row * 800 + x, (const volatile u32 *)(base + R32(g + 4)), R8(g + 1), R8(g + 3), ground);
         x += R8(g);
     }
 }
 
-/* a model's name centred under its picture, in two lines if it must (cut at a space), what does not fit left off */
+#define PICTURE_Y 8                     /* a card's picture from its top, and its name's lines: always the same rows */
+#define NAME_LINE 95
+#define NAME_NEXT 21
+
+/* a model's name centred under its picture in the smaller face, in a second line if it must (cut at a space), what does
+ * not fit left off */
 FAR static void card_name(u16 *fb, u32 s, int x, int y, u16 ground)
 {
     int n = 0, width, cut = 0;
@@ -1248,19 +1258,22 @@ FAR static void card_name(u16 *fb, u32 s, int x, int y, u16 ground)
         return;
     while (n < 25 && R8(s + n))
         n++;
-    if (fits(s, n, 138, &width) == n) {
-        line_of(fb, s, n, x + 73 - width / 2, y + 102, ground);
-        return;
+    lettering = (u32)name_font;
+    int most = fits(s, n, 138, &width), first = n, from = n;
+    if (most < n) {
+        for (int k = 1; k <= most; k++)
+            if (R8(s + k) == ' ')
+                cut = k;
+        first = cut ? cut : most;
+        from = cut ? cut + 1 : most;
+        fits(s, first, 138, &width);
     }
-    int most = fits(s, n, 138, &width);
-    for (int k = 1; k <= most; k++)
-        if (R8(s + k) == ' ')
-            cut = k;
-    int first = cut ? cut : most, from = cut ? cut + 1 : most;
-    fits(s, first, 138, &width);
-    line_of(fb, s, first, x + 73 - width / 2, y + 89, ground);
-    int second = fits(s + from, n - from, 138, &width);
-    line_of(fb, s + from, second, x + 73 - width / 2, y + 115, ground);
+    line_of(fb, s, first, x + 73 - width / 2, y + NAME_LINE, ground);
+    if (from < n) {
+        int second = fits(s + from, n - from, 138, &width);
+        line_of(fb, s + from, second, x + 73 - width / 2, y + NAME_LINE + NAME_NEXT, ground);
+    }
+    lettering = 0;
 }
 
 /* row i's name, hashed, and its picture, looked up when the name changes; 0: no name */
@@ -1409,9 +1422,9 @@ FAR static void model_grid(u16 *fb, int n)
         plain(fb + (y - 2) * 800 + x - 4, w + ((i & 3) < 3 ? 4 : 6), h + 4, 0);     /* and the gaps round it */
         rounded(fb, x, y, w, h, ground, edge, 0);
         if (picture) {
-            enlarge(fb + (y + 5) * 800 + x + 37, (const volatile u16 *)picture, ground);
+            enlarge(fb + (y + PICTURE_Y) * 800 + x + 37, (const volatile u16 *)picture, ground);
             if (!can)
-                fade(fb + (y + 5) * 800 + x + 37, 72, 72, ground);
+                fade(fb + (y + PICTURE_Y) * 800 + x + 37, 72, 72, ground);
         }
         ink = can ? C5(31, 31, 31) : C5(12, 12, 13);
         if (s)

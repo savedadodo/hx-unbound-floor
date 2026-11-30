@@ -889,10 +889,14 @@ def model_grid(segs, shot=None):
         x, y = cell(i)
         ground = tint if i == 2 else card
         assert (px(x + 20, y + 4), px(x, y + 60)) == (ground, full if i == 2 else card), ("card", i)
-        assert any(px(x + k, y + j) == white for j in range(80, 132) for k in range(4, 142)), ("no name", i)
+        assert any(px(x + k, y + j) == white for j in range(82, 132) for k in range(4, 142)), ("no name", i)
         assert not any(px(x + k, y + j) == 0 for j in range(12, 130, 7) for k in range(4, 142)), ("a black pixel", i)
     x, y = cell(2)
-    assert (px(x + 37 + 36, y + 5 + 36), px(x + 37 + 4, y + 5 + 4)) == (0x7C00, tint), "the picture, twice as large"
+    assert (px(x + 37 + 36, y + 8 + 36), px(x + 37 + 4, y + 8 + 4)) == (0x7C00, tint), "the picture, twice as large"
+    rows = lambda i: [j for j in range(82, 134) if any(px(cell(i)[0] + k, cell(i)[1] + j) == white for k in range(4, 142))]
+    tops = {rows(i)[0] for i in range(7)}
+    assert max(tops) - min(tops) <= 3, ("names start on different rows", [rows(i)[:1] for i in range(7)])
+    assert min(tops) >= 84 and max(rows(i)[-1] for i in range(7)) <= 130, "a name outside its place"
     x, y = cell(7)
     assert px(x + 20, y + 20) == 0, "a card for a hidden row"
     for k in range(40, 120):                                    # a stock line down through the hidden card
@@ -955,16 +959,16 @@ def model_grid(segs, shot=None):
     assert bytes(mu.mem_read(FB0, 768000)) == once, "the stock's drawing stayed"
     grey_ink = 12 << 10 | 12 << 5 | 13
     x, y = cell(2)
-    name_pixels = lambda frame_: sum(px(x + k, y + j) == frame_ for j in range(80, 132) for k in range(4, 142))
+    name_pixels = lambda frame_: sum(px(x + k, y + j) == frame_ for j in range(82, 132) for k in range(4, 142))
     assert name_pixels(white) and not name_pixels(grey_ink)
     mu.mem_write(models + 0x30 * 2 + 0x1C, struct.pack("<I", 0x666666))      # no room for it on the DSP
     paint()
     assert name_pixels(grey_ink) and not name_pixels(white), "an unavailable model not greyed"
-    mid = px(x + 37 + 36, y + 5 + 36)
+    mid = px(x + 37 + 36, y + 8 + 36)
     assert mid not in (0x7C00, tint) and 0 < mid >> 10 < 31, ("its picture not faded", hex(mid))
     mu.mem_write(models + 0x30 * 2 + 0x1C, struct.pack("<I", 0xFFFFFF))
     paint()
-    assert px(x + 37 + 36, y + 5 + 36) == 0x7C00 and name_pixels(white), "not back"
+    assert px(x + 37 + 36, y + 8 + 36) == 0x7C00 and name_pixels(white), "not back"
     mu.mem_write(0x28700800 + 32 * 0, b"Noise Gate" + bytes(6))      # the list scrolls
     paint()
     assert bytes(mu.mem_read(FB0, 768000)) != once
@@ -993,7 +997,7 @@ def model_grid(segs, shot=None):
     for i in range(8):
         x, y = cell(i)
         assert px(x + 20, y + 4) == card, ("no preview card", i)
-        seen = {px(x + k, y + j) for j in range(80, 132) for k in range(4, 142)}
+        seen = {px(x + k, y + j) for j in range(82, 132) for k in range(4, 142)}
         # white text's soft edges pass through the grey: only the white tells
         assert (white not in seen and grey_ink in seen) if i == 2 else white in seen, ("not greyed by the room", i)
     bar_ink = lambda t: {px(xx, yy) for yy in range(14, 42) for xx in range(200 + 149 * t, 345 + 149 * t)}
@@ -1008,7 +1012,7 @@ def model_grid(segs, shot=None):
     paint()
     mu.mem_write(0x28188EB8 + 0x43, bytes([1]))                  # the joystick on the filters: the same, not all grey
     paint()
-    assert white in {px(cell(0)[0] + k, cell(0)[1] + j) for j in range(80, 132) for k in range(4, 142)}, "filters grey"
+    assert white in {px(cell(0)[0] + k, cell(0)[1] + j) for j in range(82, 132) for k in range(4, 142)}, "filters grey"
     mu.mem_write(0x28188EB8 + 0x43, bytes([0]))
     paint()
     def pixels(i):
@@ -1030,7 +1034,7 @@ def model_grid(segs, shot=None):
     mu.mem_write(0x280B20F0, bytes.fromhex("08207047"))
     mu.mem_write(0x28188EB8 + 0x4F, bytes([1, 0, 0, 0]))
     paint()
-    inked = lambda i: any(px(cell(i)[0] + k, cell(i)[1] + j) in (white, grey_ink) for j in range(80, 132)
+    inked = lambda i: any(px(cell(i)[0] + k, cell(i)[1] + j) in (white, grey_ink) for j in range(82, 132)
                           for k in range(4, 142))
     assert inked(1) and not inked(0), "the favorites' preview not by their own names"
     for a, code in saved:
