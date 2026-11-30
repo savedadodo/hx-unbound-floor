@@ -122,6 +122,195 @@ def name_face():
     return list(struct.unpack(f"<{len(body) // 4}I", body)), (a.ink("H")[1] + a.ink("H")[3]) // 2
 
 
+ICON = 28                       # an input's / output's icon, square, 16 levels
+ART_W, ART_H = 128, 80          # a split's drawing, 4 levels, in two inks: the card's and a blue second one
+ICONS = ("none", "multi", "guitar", "aux", "variax", "mags", "mic", "return", "digital", "usb", "path", "outs", "jack",
+         "xlr", "send")
+
+
+def _canvas(w, h, k=4):
+    from PIL import Image, ImageDraw
+    im = Image.new("L", (w * k, h * k), 0)
+    return im, ImageDraw.Draw(im)
+
+
+def _bezier(p0, p1, p2, p3, n=24):
+    return [tuple((1 - t) ** 3 * a + 3 * (1 - t) ** 2 * t * b + 3 * (1 - t) * t * t * c + t ** 3 * d
+                  for a, b, c, d in zip(p0, p1, p2, p3)) for t in (i / n for i in range(n + 1))]
+
+
+def icon_image(kind):
+    """The icon `kind`, drawn on a 40-unit square centred on 0 and reduced to ICON pixels."""
+    from PIL import Image
+    k = 4
+    im, d = _canvas(ICON, ICON, k)
+    u = ICON * k / 40.0
+
+    def at(x, y):
+        return ((x + 20) * u, (y + 20) * u)
+
+    def line(*pts, w=3.0):
+        q = [at(*p) for p in pts]
+        d.line(q, fill=255, width=int(w * u), joint="curve")
+        r = w * u / 2
+        for x, y in (q[0], q[-1]):
+            d.ellipse([x - r, y - r, x + r, y + r], fill=255)
+
+    def ring(x, y, r, w=3.0):
+        a, b = at(x - r, y - r), at(x + r, y + r)
+        d.ellipse([a[0], a[1], b[0], b[1]], outline=255, width=int(w * u))
+
+    def dot(x, y, r):
+        a, b = at(x - r, y - r), at(x + r, y + r)
+        d.ellipse([a[0], a[1], b[0], b[1]], fill=255)
+
+    def frame(x0, y0, x1, y1, r=3, w=3.0):
+        a, b = at(x0, y0), at(x1, y1)
+        d.rounded_rectangle([a[0], a[1], b[0], b[1]], r * u, outline=255, width=int(w * u))
+
+    def guitar(dx=0.0, dy=0.0):
+        def turn(x, y):
+            c, s = math.cos(math.radians(38)), math.sin(math.radians(38))
+            return (x * c - y * s + dx, x * s + y * c + dy)
+
+        body = (_bezier((0, -2), (-7, -4), (-11, 3), (-7, 6)) + _bezier((-7, 6), (-14, 10), (-12, 19), (0, 19))
+                + _bezier((0, 19), (12, 19), (14, 10), (7, 6)) + _bezier((7, 6), (11, 3), (7, -4), (0, -2)))
+        line(*[turn(*p) for p in body], w=2.8)
+        line(turn(0, -2), turn(0, -15), w=3)
+        line(turn(-3.5, -19), turn(3.5, -19), turn(2.5, -15), turn(-2.5, -15), turn(-3.5, -19), w=2.4)
+        dot(*turn(0, 10), 3)
+
+    if kind == "none":
+        line((-10, -10), (10, 10), w=3.4)
+        line((10, -10), (-10, 10), w=3.4)
+    elif kind == "multi":
+        guitar(5, -4)
+        a, b = at(-16, -9), at(9, 20)
+        d.ellipse([a[0], a[1], b[0], b[1]], fill=0)
+        guitar(-3, 2)
+    elif kind == "guitar":
+        guitar()
+    elif kind == "aux":
+        line((-18, 4), (-9, 4))
+        frame(-9, -4, 9, 12)
+        line((9, 4), (14, 4))
+        dot(16, 4, 3)
+        line((-3, -10), (3, -16), (3, -9), w=2.6)
+    elif kind == "variax":
+        line((-14, -10), (0, 12), (14, -10), w=4.4)
+    elif kind == "mags":
+        line((-14, -4), (0, 15), (14, -4), w=4)
+        for i in range(5):
+            dot(-12 + 6 * i, -13, 2.2)
+    elif kind == "mic":
+        frame(-7, -18, 7, 5, r=7)
+        line(*_bezier((-13, -2), (-13, 14), (13, 14), (13, -2)))
+        line((0, 11), (0, 17))
+        line((-8, 17), (8, 17))
+    elif kind == "return":
+        line((14, -13), (-7, 8), w=3.4)
+        line((-7, -4), (-7, 8), (5, 8), w=3.4)
+        line((-14, 16), (14, 16), w=3)
+    elif kind == "send":
+        line((-13, 8), (8, -13), w=3.4)
+        line((-4, -13), (8, -13), (8, -1), w=3.4)
+        line((-14, 16), (14, 16), w=3)
+    elif kind == "digital":
+        frame(-17, -13, 17, 13, r=5)
+        line((-9, 6), (-9, -5), (0, -5), (0, 6), (9, 6), (9, -5), w=2.8)
+    elif kind == "usb":
+        line((0, 14), (0, -14))
+        line((-5, -10), (0, -17), (5, -10))
+        line((0, 8), (-10, 1), (-10, -5), w=2.6)
+        line((0, 3), (10, -3), (10, -8), w=2.6)
+        dot(0, 15, 3.4)
+        dot(-10, -7, 3)
+        a, b = at(7, -14), at(13, -8)
+        d.rectangle([a[0], a[1], b[0], b[1]], fill=255)
+    elif kind == "path":
+        line(*_bezier((-13, -13), (6, -13), (9, -4), (9, 13)), w=3.8)
+        line((1, 6), (9, 15), (17, 6), w=3.8)
+    elif kind == "outs":
+        line((-8, 0), (13, 0), w=3.6)
+        line((4, -10), (15, 0), (4, 10), w=3.6)
+        line((-16, -8), (-9, -8), w=3.2)
+        line((-16, 8), (-9, 8), w=3.2)
+    elif kind == "jack":
+        line((0, -17), (15, -8.5), (15, 8.5), (0, 17), (-15, 8.5), (-15, -8.5), (0, -17))
+        ring(0, 0, 7.5)
+    elif kind == "xlr":
+        ring(0, 0, 17)
+        for x, y in ((-7, -3), (7, -3), (0, 8)):
+            dot(x, y, 3.2)
+    else:
+        raise ValueError(kind)
+    return im.resize((ICON, ICON), Image.LANCZOS)
+
+
+def split_image(kind):
+    """Split `kind`'s drawing: what happens to the signal, as two layers (the card's ink, the blue one)."""
+    from PIL import Image
+    k = 4
+    layers = [_canvas(ART_W, ART_H, k) for _ in range(2)]
+    cx, cy, a, b = ART_W / 2, ART_H / 2, 3, ART_W - 3
+
+    def line(layer, pts, w=4.0):
+        d = layers[layer][1]
+        q = [(x * k, y * k) for x, y in pts]
+        d.line(q, fill=255, width=int(w * k), joint="curve")
+        r = w * k / 2
+        for x, y in (q[0], q[-1]):
+            d.ellipse([x - r, y - r, x + r, y + r], fill=255)
+
+    def dot(layer, x, y, r):
+        layers[layer][1].ellipse([(x - r) * k, (y - r) * k, (x + r) * k, (y + r) * k], fill=255)
+
+    if kind == "y":
+        fork = cx - 18
+        for way in (-1, 1):
+            line(0, [(a, cy)] + _bezier((fork, cy), (cx, cy), (cx, cy + 26 * way), (cx + 20, cy + 26 * way))
+                 + [(b, cy + 26 * way)])
+        dot(0, fork, cy, 6.5)
+    elif kind == "ab":
+        line(0, [(a, cy), (cx - 24, cy), (cx + 8, cy - 25), (b, cy - 27)])
+        dot(0, cx - 24, cy, 6.5)
+        dot(0, cx + 8, cy - 25, 5.5)
+        line(1, [(cx + 8, cy + 27), (b, cy + 27)])
+        dot(1, cx + 8, cy + 27, 5.5)
+    elif kind == "xo":
+        line(0, _bezier((a, cy - 20), (cx - 20, cy - 22), (cx - 4, cy - 10), (cx + 14, cy + 32)))
+        line(1, _bezier((cx - 14, cy + 32), (cx + 4, cy - 10), (cx + 20, cy - 22), (b, cy - 20)))
+    else:
+        pts = [(a + i * 6, cy - math.sin(i * 1.3) * (30 if 6 <= i <= 13 else 10)) for i in range(int((b - a) / 6) + 1)]
+        line(0, pts, 3.2)
+        for x in range(a, b - 4, 11):
+            line(1, [(x, cy - 19), (x + 5, cy - 19)], 2.2)
+    return [im.resize((ART_W, ART_H), Image.LANCZOS) for im, _ in layers]
+
+
+def _pack(im, bits):
+    """Pixels `bits` each, the left one lowest, every row from a new word."""
+    w, h = im.size
+    data, top, per = im.tobytes(), (1 << bits) - 1, 32 // bits
+    out = []
+    for j in range(h):
+        row = [(v * top + 127) // 255 for v in data[j * w:(j + 1) * w]]
+        for i in range(0, w, per):
+            out.append(sum(v << bits * n for n, v in enumerate(row[i:i + per])))
+    return out
+
+
+def drawings():
+    icons = [v for name in ICONS for v in _pack(icon_image(name), 4)]
+    art = [v for name in ("y", "ab", "xo", "dyn") for layer in split_image(name) for v in _pack(layer, 2)]
+    return (f"#define ICON {ICON}\n#define ART_W {ART_W}\n#define ART_H {ART_H}\n"
+            f"static const unsigned int picker_icons[{len(icons)}] __attribute__((section(\".far.icons\"))) = "
+            f"{{ {', '.join(map(str, icons))} }};\n"
+            f"static const unsigned int split_art[{len(art)}] __attribute__((section(\".far.art\"))) = "
+            f"{{ {', '.join(map(str, art))} }};\n"
+            + "".join(f"#define ICON_{name.upper()} {i}\n" for i, name in enumerate(ICONS)))
+
+
 def header():
     words, centre = name_face()
     t = [v for row in quadrant() for v in row]
@@ -136,6 +325,7 @@ def header():
             f"static const unsigned short dial_q[{len(t)}] __attribute__((section(\".far.q\"))) = "
             f"{{ {', '.join(map(str, t))} }};\n"
             f"static const short dial_sin[65] = {{ {d} }};\n"
+            + drawings() +
             f"#define NAME_CENTRE {centre}\n"
             f"static const unsigned int name_font[{len(words)}] __attribute__((section(\".far.font\"))) = "
             f"{{ {', '.join(map(str, words))} }};\n")

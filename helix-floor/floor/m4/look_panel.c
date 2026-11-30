@@ -425,10 +425,16 @@ FAR static void move(u32 old, u32 event, u32 view, int key, u32 at, int from, in
  * the models). The types lie in the bar: left and right choose, down goes to the models. In the models the four keys go
  * to the neighbouring card; left of the first column are the categories, over the first line of the list the types.
  * The favorites move the same way, with no types over them */
+FAR static void io_across(u32 old, u32 event, u32 view, int outputs, int key);
+
 FAR __attribute__((used)) static void lp_keys(u32 event, u32 view)
 {
     u32 old = KEYS_STOCK;
     int key = R8(event + 1), col = R8(view + 0x43);
+    if (GRID && R32(event + 4) == 1 && (col == INPUTS || col == OUTPUTS) && (key == LEFT || key == RIGHT)) {
+        io_across(old, event, view, col == OUTPUTS, key);
+        return;
+    }
     if (GRID && R32(event + 4) == 1 && col == SPLITS && (key == LEFT || key == RIGHT)) {
         send(old, event, view, key == LEFT ? UP : DOWN, 1);
         return;
@@ -638,7 +644,7 @@ FAR static int cell(int side, int i, int *x, int *y, int *w, int *h)
         *w = side == 0 ? 240 : side == 1 ? 208 : 324;
         *h = 36;
     } else if (side == 0) {
-        *x = 2, *y = 55 + 33 * i, *w = R8(KEYS_VIEW + 0x43) >= INPUTS && R8(KEYS_VIEW + 0x43) <= OUTPUTS ? 792 : 192, *h = 32;
+        *x = 2, *y = 55 + 33 * i, *w = 192, *h = 32;
     } else if (side == 1) {
         *x = 200 + 149 * i, *y = 11, *w = 145, *h = 32;
         return i < 4;
@@ -1383,7 +1389,7 @@ static u32 inked[2][8] __attribute__((section(".data"))) = { { 0 } };   /* each 
 FAR static void model_grid(u16 *fb, int n)
 {
     int type, cat = listed(&type), column = R8(KEYS_VIEW + 0x43), preview = column < 2 && cat >= 0;
-    if (column == INPUTS || column == OUTPUTS) {            /* their names lie where the cards would */
+    if (column >= SPLITS && column <= OUTPUTS) {            /* the pickers' own screens */
         for (int i = 0; i < 8; i++)
             carded[n][i] = 0;
         return;
@@ -1447,7 +1453,7 @@ FAR static void model_grid(u16 *fb, int n)
         }
         ink = can ? C5(31, 31, 31) : C5(12, 12, 13);
         if (s)
-            card_name(fb, s, x, column == SPLITS && !picture ? y - 28 : y, ground);   /* no picture: centred */
+            card_name(fb, s, x, y, ground);
         ink = C5(31, 31, 31);
         inked[n][i] = marks(p, w, h);
     }
@@ -1517,8 +1523,11 @@ FAR static void grid_bar(u16 *fb)
     mark(fb);
     if (R32(FONT) != 0x3546414c)
         return;
-    static const char title[] = "Change model";
-    line_of(fb, (u32)title, 12, 44, 27, TOPBAR);
+    static const char titles[4][13] = { "Change model", "Split", "Input", "Output" };
+    int column = R8(KEYS_VIEW + 0x43), k = column >= SPLITS && column <= OUTPUTS ? column - SPLITS + 1 : 0, length = 0;
+    while (titles[k][length])
+        length++;
+    line_of(fb, (u32)titles[k], length, 44, 27, TOPBAR);
 }
 
 static void place_models(void);
@@ -1569,8 +1578,10 @@ FAR static void model_pills(u16 *fb, int first)
             if (!cell(side, i, &x, &y, &w, &h) || (grid && side == 1))      /* the grid's types: buttons */
                 continue;
             /* the grid has no arrows: the joystick's column (categories, types) has its choice edged in purple */
-            int column = R8(KEYS_VIEW + 0x43), on = side == column || (!side && (column == INPUTS || column == OUTPUTS));
-            if (grid && col && on && R8((side ? TYPES : CATEGORIES) + 0x30 * i + 0x18) == BOLD)
+            int column = R8(KEYS_VIEW + 0x43);
+            if (grid && column >= SPLITS && column <= OUTPUTS)      /* the pickers draw themselves */
+                continue;
+            if (grid && col && side == column && R8((side ? TYPES : CATEGORIES) + 0x30 * i + 0x18) == BOLD)
                 e = CHOSEN_EDGE;
             volatile u16 *p = fb + y * 800 + x;
             /* the list draws its category picture and its arrow on black: their corners tell */
@@ -1600,6 +1611,196 @@ FAR static void paint_rail(u32 canvas)
     ((void (*)(void))0x2808ee45)();
 }
 
+/* ---- the split, input and output pickers, as their own screens ------------------------------------------------- */
+
+#define INPUT_NAMES 0x28082e00u         /* the stock's names of the inputs and outputs, 0x40 apart, by the picker's */
+#define OUTPUT_NAMES 0x28083240u        /* index (view +0x4f; 0 "None", where a path offers it) */
+#define SECOND C5(13, 22, 31)           /* the split drawings' blue */
+#define IO_ROWS 7
+
+static u32 shown_[2][18] __attribute__((section(".data"))) = { { 0 } };     /* what each frame's row or card shows */
+static u32 left_[2][18] __attribute__((section(".data"))) = { { 0 } };      /* its marks as we left it */
+static u8 barred[2][18] __attribute__((section(".data"))) = { { 0 } };      /* the choices last seen unavailable */
+
+/* the index a column's first row has, and how many rows it has (inputs 6, 6, 4; outputs 4 each) */
+static int starts(int outputs, int c) { return outputs ? 1 + 4 * c : 1 + 6 * c; }
+static int rows_of(int outputs, int c) { return outputs ? 4 : c < 2 ? 6 : 4; }
+
+/* the choice index's column and row; "None" (0), where there is one, sits under the last column */
+static void place_of(int outputs, int index, int *c, int *r)
+{
+    if (!index) {
+        *c = 2, *r = rows_of(outputs, 2);
+        return;
+    }
+    *c = 2;
+    while (*c && index < starts(outputs, *c))
+        *c -= 1;
+    *r = index - starts(outputs, *c);
+}
+
+static int icon_of(int outputs, int i)
+{
+    if (!i)
+        return ICON_NONE;
+    if (outputs)
+        return i == 1 ? ICON_OUTS : i <= 4 ? ICON_PATH : i == 5 ? ICON_JACK : i == 6 ? ICON_XLR : i <= 8 ? ICON_SEND
+               : i == 9 ? ICON_DIGITAL : ICON_USB;
+    return i == 1 ? ICON_MULTI : i == 2 ? ICON_GUITAR : i == 3 ? ICON_AUX : i == 4 ? ICON_VARIAX : i == 5 ? ICON_MAGS
+           : i == 6 ? ICON_MIC : i <= 12 ? ICON_RETURN : i == 13 ? ICON_DIGITAL : ICON_USB;
+}
+
+/* a split's drawing at (x, y): its first layer in `one`, the second in the blue, over ground */
+FAR static void split_draw(u16 *fb, int k, int x, int y, u16 one, u16 ground)
+{
+    for (int layer = 0; layer < 2; layer++) {
+        const volatile u32 *bits = split_art + (2 * k + layer) * (ART_H * ART_W / 16);
+        u16 colour = layer ? SECOND : one;
+        for (int j = 0; j < ART_H; j++, bits += ART_W / 16)
+            for (int i = 0; i < ART_W; i++) {
+                int v = (int)(bits[i >> 4] >> 2 * (i & 15) & 3);
+                if (v)
+                    fb[(y + j) * 800 + x + i] = blend(ground, colour, 5 * v);
+            }
+    }
+}
+
+/* the four splits: a card each, its drawing and its name */
+FAR static void split_cards(u16 *fb, int n)
+{
+    for (int i = 0; i < 4; i++) {
+        u32 w = MODELS + 0x30 * i, s = R32(w), hash = 5381;
+        int x = 10 + 197 * i, y = 62, length = 0, width;
+        int there = R8(w + 0x2a) == 1 && s - 0x28000000 < 0x2000000;
+        int sel = there && R8(w + 0x18) == BOLD;
+        u16 ground = sel ? CHOSEN : CARD, edge = sel ? CHOSEN_EDGE : CARD;
+        if (there && R8(s) == 'S' && R8(s + 5) == ' ')              /* "Split ..." : the word is the title */
+            s += 6;
+        while (there && length < 16 && R8(s + length))
+            hash = hash * 33 + R8(s + length++);
+        volatile u16 *p = fb + y * 800 + x;
+        u32 now = (hash * 31 + ground) * 31 + there + 1;
+        if (shown_[n][i] == now && left_[n][i] == marks(p, 189, 224))
+            continue;
+        shown_[n][i] = now;
+        plain(fb + y * 800 + x, 189, 224, 0);
+        if (there) {
+            rounded(fb, x, y, 189, 224, ground, edge, 0);
+            split_draw(fb, i, x + 30, y + 46, sel ? CHOSEN_EDGE : C5(26, 27, 28), ground);
+            if (R32(FONT) == 0x3546414c) {
+                int fit = fits(s, length, 180, &width);
+                line_of(fb, s, fit, x + 94 - width / 2, y + 188, ground);
+                if (i == 2) {                                       /* the crossover's two sides, in their inks */
+                    static const char sides[2][3] = { "LO", "HI" };
+                    lettering = (u32)name_font;
+                    for (int k = 0; k < 2; k++) {
+                        ink = k ? SECOND : sel ? CHOSEN_EDGE : C5(26, 27, 28);
+                        line_of(fb, (u32)sides[k], 2, x + (k ? 138 : 32), y + 112, ground);
+                    }
+                    ink = C5(31, 31, 31);
+                    lettering = 0;
+                }
+            }
+        }
+        left_[n][i] = marks(p, 189, 224);
+    }
+}
+
+/* one input or output: its card, icon and name (cut before a bracket) */
+FAR static void io_row(u16 *fb, int n, int outputs, int i, int chosen)
+{
+    int c, r, length = 0;
+    place_of(outputs, i, &c, &r);
+    int x = 10 + 263 * c, y = 80 + 35 * r;
+    u32 s = (outputs ? OUTPUT_NAMES : INPUT_NAMES) + 0x40 * i;
+    int sel = i == chosen, can = !barred[outputs][i];
+    u16 ground = sel ? CHOSEN : CARD, edge = sel ? CHOSEN_EDGE : CARD;
+    volatile u16 *p = fb + y * 800 + x;
+    u32 now = (u32)(((outputs * 31 + i) * 31 + sel) * 31 + can) + 1;
+    if (shown_[n][i] == now && left_[n][i] == marks(p, 254, 33))
+        return;
+    shown_[n][i] = now;
+    plain(fb + y * 800 + x, 254, 33, 0);
+    rounded(fb, x, y, 254, 33, ground, edge, 0);
+    ink = !can ? C5(11, 11, 13) : C5(31, 31, 31);
+    u16 own = ink;
+    if (sel && can)
+        ink = CHOSEN_EDGE;
+    glyph(fb + (y + 2) * 800 + x + 12, picker_icons + icon_of(outputs, i) * ICON * 4, ICON, ICON, ground);
+    ink = own;
+    while (length < 30 && R8(s + length) && !(R8(s + length) == ' ' && R8(s + length + 1) == '('))
+        length++;
+    if (R32(FONT) == 0x3546414c) {
+        lettering = (u32)name_font;
+        line_of(fb, s, length, x + 52, y + 17, ground);
+        lettering = 0;
+    }
+    ink = C5(31, 31, 31);
+    left_[n][i] = marks(p, 254, 33);
+}
+
+/* the inputs or outputs, all of them, in three groups. What the stock offers it tells only of the eight rows it holds:
+ * those are noted as they are seen */
+FAR static void io_columns(u16 *fb, int n, int outputs, int fresh)
+{
+    int first = R8(KEYS_VIEW + 0x47), chosen = R8(KEYS_VIEW + 0x4f), last = outputs ? 12 : 16;
+    for (int i = 0; i < 8; i++) {
+        u32 w = CATEGORIES + 0x30 * i;
+        if (R8(w + 0x2a) == 1 && first + i <= last)
+            barred[outputs][first + i] = !offered(w);
+    }
+    if (fresh && R32(FONT) == 0x3546414c) {
+        static const char heads[2][3][14] = { { "Instrument", "Returns", "Digital" },
+                                              { "Main / path", "Analog / send", "Digital" } };
+        lettering = (u32)name_font;
+        ink = C5(17, 18, 20);
+        for (int c = 0; c < 3; c++) {
+            int length = 0;
+            while (heads[outputs][c][length])
+                length++;
+            line_of(fb, (u32)heads[outputs][c], length, 16 + 263 * c, 66, 0);
+        }
+        ink = C5(31, 31, 31);
+        lettering = 0;
+    }
+    for (int i = !(first == 0 || chosen == 0); i <= last; i++)
+        io_row(fb, n, outputs, i, chosen);
+}
+
+/* the picker of column 3, 4 or 5 over frame n; fresh: after a stock paint, from a cleared screen */
+FAR static void picker(u16 *fb, int n, int column, int fresh)
+{
+    if (fresh) {
+        plain(fb + 55 * 800, 800, ML_TOP - 55, 0);
+        for (int i = 0; i < 18; i++)
+            shown_[n][i] = 0;
+    }
+    if (column == SPLITS)
+        split_cards(fb, n);
+    else
+        io_columns(fb, n, column == OUTPUTS, fresh);
+}
+
+/* left and right in the inputs or outputs: the same row of the column beside. The stock steps to the next choice it
+ * offers and applies it, so it is stood one before the wanted one and sent down */
+FAR static void io_across(u32 old, u32 event, u32 view, int outputs, int key)
+{
+    int index = R8(view + 0x4f), c, r, to = key == RIGHT ? 1 : -1;
+    place_of(outputs, index, &c, &r);
+    if (!index || c + to < 0 || c + to > 2)
+        return;
+    c += to;
+    if (r >= rows_of(outputs, c))
+        r = rows_of(outputs, c) - 1;
+    int target = starts(outputs, c) + r, shown = R8(view + 0x47);
+    R8(view + 0x4f) = (u8)(target - 1);
+    send(old, event, view, DOWN, 1);
+    if (R8(view + 0x4f) == (u8)(target - 1)) {      /* nothing offered there or after: as it was */
+        R8(view + 0x4f) = (u8)index;
+        R8(view + 0x47) = (u8)shown;
+    }
+}
+
 /* the model list's paint, its widgets placed first, then its cards and pictures (or the title bar and the grid) */
 FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
 {
@@ -1611,7 +1812,8 @@ FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
         return result;
     u16 *fb = (u16 *)frame;
     int grid = GRID != 0;
-    if (grid && R8(KEYS_VIEW + 0x43))
+    int column = R8(KEYS_VIEW + 0x43), picking = column >= SPLITS && column <= OUTPUTS;
+    if (grid && column && !picking)
         paint_rail(frame);
     colours();
     if (grid)
@@ -1621,6 +1823,8 @@ FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
         grid_bar(fb);
         type_buttons(fb, frame != FB0);
         model_grid(fb, frame != FB0);
+        if (picking)
+            picker(fb, frame != FB0, column, 1);
         places(fb);
         plain(fb + 54 * 800, 800, 2, 0);        /* and the ends of the stock's lines above the cards */
     }
@@ -2081,9 +2285,7 @@ FAR static void position(u16 *fb, int x, int y, int h, int first, int total, int
 FAR static void places(u16 *fb)
 {
     int type, cat = listed(&type), column = R8(KEYS_VIEW + 0x43), first = R8(KEYS_VIEW + 0x47);
-    if (column == INPUTS || column == OUTPUTS) {
-        position(fb, 796, 57, 260, first, column == INPUTS ? 17 : 13, 8);
-    } else if (column != SPLITS) {
+    if (column < SPLITS || column > OUTPUTS) {
         position(fb, 195, 57, 260, first, CATEGORY_COUNT, 8);
         int count = 0, from = column < 2 ? 0 : R8(KEYS_VIEW + 0x49);
         if (column == 6)
@@ -2117,6 +2319,9 @@ FAR static void keep_grid(u16 *fb, int n)
     model_pills(fb, 0);
     type_buttons(fb, n);
     model_grid(fb, n);
+    int column = R8(KEYS_VIEW + 0x43);
+    if (column >= SPLITS && column <= OUTPUTS)
+        picker(fb, n, column, 0);
     places(fb);
 }
 

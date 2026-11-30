@@ -1070,28 +1070,94 @@ def model_grid(segs, shot=None):
     for h in hooks:
         mu.hook_del(h)
 
-    # the pickers: a split's cards move left / right too and their names sit centred; an input's rows the whole width
+    # the outputs: all twelve in three columns, the chosen one edged purple, those the stock greyed in grey
     mu.mem_write(0x28175358, struct.pack("<I", 1))
     mu.mem_write(lp.GRID_VALUE, struct.pack("<I", 1))
     mu.mem_write(0x281043E8, bytes.fromhex("00207047"))
-    mu.mem_write(0x28188EB8 + 0x43, bytes([4]))
-    mu.mem_write(FB0, bytes(768000))
-    for yy in range(66, 80):
-        mu.mem_write(FB0 + 2 * (yy * 800 + 300), struct.pack("<H", white) * 20)  # a name's letters past the rail
+    mu.mem_write(lh.FONT_VA, lh.font_blob())
+    view = 0x28188EB8
+    chosen_ground, purple = 5 << 10 | 3 << 5 | 7, 22 << 10 | 14 << 5 | 28
     for i in range(8):
         mu.mem_write(cats + 0x30 * i + 0x2A, bytes([1]))
-        mu.mem_write(cats + 0x30 * i + 0x18, bytes([1 if i == 0 else 3]))
+        mu.mem_write(cats + 0x30 * i + 0x1C, struct.pack("<I", 0x666666 if i in (2, 3) else 0xFFFFFF))
+    mu.mem_write(view + 0x43, bytes([5]))
+    mu.mem_write(view + 0x47, bytes([1]))
+    mu.mem_write(view + 0x4F, bytes([6]))
+    mu.mem_write(FB0, bytes(768000))
+    paint()
+    at = lambda c, r: (10 + 263 * c, 80 + 35 * r)
+    cells = [(c, r) for c in range(3) for r in range(4)]
+    for k, (c, r) in enumerate(cells):
+        x, y = at(c, r)
+        on = k + 1 == 6
+        assert (px(x + 200, y + 16), px(x, y + 16)) == ((chosen_ground, purple) if on else (card, card)), ("output", k + 1)
+        seen = {px(x + i, y + j) for j in range(8, 26) for i in range(52, 150)}
+        if not on:
+            assert (white in seen) == (k + 1 not in (3, 4)), ("an output's name by what is offered", k + 1)
+        assert any(px(x + i, y + j) not in (card, chosen_ground) for j in range(2, 30) for i in range(12, 40)), ("icon", k + 1)
+    assert px(*at(0, 4)) == 0 and px(at(0, 4)[0] + 200, at(0, 4)[1] + 16) == 0, "a fifth output row"
+    was = bytes(mu.mem_read(FB0, 800 * 2 * 330))
+    for yy in range(86, 104):                                    # the stock draws a name over a row
+        mu.mem_write(FB0 + 2 * (yy * 800 + 100), struct.pack("<H", white) * 60)
+    mu.ctl_flush_tb()
+    f.call(lp.VA + lp.PRESENT_AT, FB0, count=400_000_000)
+    assert bytes(mu.mem_read(FB0, 800 * 2 * 330)) == was, "a row not drawn again with a frame shown"
+    mu.mem_write(view + 0x43, bytes([4]))                        # the inputs: sixteen, "None" only where the list has it
+    mu.mem_write(view + 0x4F, bytes([2]))
+    for i in range(8):
         mu.mem_write(cats + 0x30 * i + 0x1C, struct.pack("<I", 0xFFFFFF))
-    mu.mem_write(0x28188EB8 + 0x47, bytes([0]))
-    mu.mem_write(lh.FONT_VA, lh.font_blob())
     paint()
-    assert px(300, 72) == white, "an input's name cleared away"
-    assert px(793, 70) != 0 and px(2, 70) != 0, ("the chosen input's pill not the whole width", px(793, 70))
+    for k in range(16):
+        c = 2 if k >= 12 else k // 6
+        x, y = at(c, k - 6 * c)
+        assert px(x + 200, y + 16) == (chosen_ground if k + 1 == 2 else card), ("input", k + 1)
+    assert px(at(2, 4)[0] + 200, at(2, 4)[1] + 16) == 0, "None where the list has none"
+    mu.mem_write(view + 0x47, bytes([0]))
+    paint()
+    assert px(at(2, 4)[0] + 200, at(2, 4)[1] + 16) == card, "no None"
+    mu.mem_write(view + 0x43, bytes([3]))                        # the splits: four cards, each with its drawing and name
+    split_names = [b"Split Y", b"Split A/B", b"Split Crossover", b"Split Dynamic"]
+    for i in range(8):
+        mu.mem_write(0x28700800 + 32 * i, (split_names[i] if i < 4 else b"") + bytes(32 - (len(split_names[i]) if i < 4 else 0)))
+        mu.mem_write(models + 0x30 * i, struct.pack("<I", 0x28700800 + 32 * i))
+        mu.mem_write(models + 0x30 * i + 0x18, bytes([1 if i == 1 else 3]))
+        mu.mem_write(models + 0x30 * i + 0x2A, bytes([i < 4]))
+    paint()
+    drawings = []
+    for k in range(4):
+        x = 10 + 197 * k
+        assert (px(x + 20, 70), px(x, 170)) == ((chosen_ground, purple) if k == 1 else (card, card)), ("split card", k)
+        art = bytes(mu.mem_read(FB0 + 2 * (150 * 800 + x + 30), 256))
+        art = tuple(px(x + 30 + i, 108 + j) for j in range(80) for i in range(128))
+        assert sum(v not in (card, chosen_ground) for v in art) > 150, ("no drawing", k)
+        drawings.append(art)
+        assert white in {px(x + i, y) for y in range(238, 268) for i in range(10, 180)}, ("no split name", k)
+    assert len(set(drawings)) == 4, "splits drawn alike"
+    if shot:
+        from PIL import Image
+
+        def save(name):
+            pix = struct.unpack("<384000H", bytes(mu.mem_read(FB0, 768000)))
+            im = Image.new("RGB", (800, 480))
+            im.putdata([((v >> 10 & 31) * 8, (v >> 5 & 31) * 8, (v & 31) * 8) for v in pix])
+            im.save(shot.replace(".png", name + ".png"))
+
+        save("_split")
+        mu.mem_write(view + 0x43, bytes([5]))
+        mu.mem_write(view + 0x4F, bytes([6]))
+        mu.mem_write(view + 0x47, bytes([1]))
+        for i in range(8):
+            mu.mem_write(cats + 0x30 * i + 0x1C, struct.pack("<I", 0x666666 if i in (2, 3) else 0xFFFFFF))
+        paint()
+        save("_out")
+        mu.mem_write(view + 0x43, bytes([4]))
+        mu.mem_write(view + 0x4F, bytes([2]))
+        for i in range(8):
+            mu.mem_write(cats + 0x30 * i + 0x1C, struct.pack("<I", 0xFFFFFF))
+        paint()
+        save("_in")
+    mu.mem_write(view + 0x47, bytes([0]))
     track, thumb = 4 << 10 | 4 << 5 | 6, 15 << 10 | 15 << 5 | 19
-    assert (px(797, 58), px(797, 315)) == (thumb, track), ("the inputs' place", px(797, 58), px(797, 315))
-    mu.mem_write(0x28188EB8 + 0x47, bytes([9]))
-    paint()
-    assert (px(797, 58), px(797, 315)) == (track, thumb), "the place did not move"
     mu.mem_write(0x28188EB8 + 0x43, bytes([2]))                  # the models: both columns' places, the page
     mu.mem_write(0x28188EB8 + 0x47, bytes([0]))
     mu.mem_write(0x28188EB8 + 0x4F, bytes([3, 0, 0, 0]))
@@ -1299,6 +1365,8 @@ def joystick(segs):
                 m.mem_write(view + 0x51, bytes([(m.mem_read(view + 0x51, 1)[0] + step) & 255]))
             elif col in (2, 6) and chosen + step >= 0:
                 m.mem_write(view + 0x54, struct.pack("<I", chosen + step))
+            elif col in (4, 5):
+                m.mem_write(view + 0x4F, bytes([(m.mem_read(view + 0x4F, 1)[0] + step) & 255]))
 
     for at in keys_at:                                          # the stock routines: only watched here
         mu.mem_write(at, bytes.fromhex("7047"))
@@ -1354,7 +1422,16 @@ def joystick(segs):
     mu.mem_write(0x280B2DD8, bytes.fromhex("00207047"))        # the favorites: ten of them
     mu.mem_write(0x280B20F0, bytes.fromhex("0a207047"))
     assert press(left, 3) == [up] and press(right, 3) == [down] and press(down, 3) == [down], "the split's cards"
-    assert press(left, 4) == [left] and press(up, 5) == [up], "the inputs' and outputs' keys are the stock's"
+    assert press(up, 5) == [up] and press(down, 4) == [down], "up and down in the inputs and outputs are the stock's"
+    index = lambda: bytes(mu.mem_read(view + 0x4F, 1))[0]
+    across = lambda key, column, at_: (mu.mem_write(view + 0x4F, bytes([at_])), press(key, column, cat=at_), index())[1:]
+    for column, at_, key, want in ((5, 2, right, 6), (5, 6, right, 10), (5, 10, left, 6), (4, 3, right, 9),
+                                   (4, 12, right, 16), (4, 8, left, 2)):
+        got_keys, now = across(key, column, at_)
+        assert got_keys == [down] and now == want, ("across", column, at_, key, got_keys, now, want)
+    for column, at_, key in ((5, 2, left), (5, 10, right), (4, 14, right), (4, 0, left)):
+        got_keys, now = across(key, column, at_)
+        assert got_keys == [] and now == at_, ("across the edge", column, at_, key, got_keys, now)
     assert press(left, 6, 3) == [up] and press(left, 6, 4) == [left] and press(up, 6, 2) == []
     assert press(down, 6, 1) == [down] and got[0][2:] == (4, 0), got
     assert press(up, 6, 6) == [up] and got[0][2:] == (3, 0), got
