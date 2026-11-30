@@ -880,7 +880,9 @@ def model_grid(segs, shot=None):
     assert (px(360, 2), px(700, 53)) == (bar, bar), "the bar"
     white = 0x7FFF
     assert any(px(x, y) == white for y in range(14, 42) for x in range(44, 240)), "no title"
-    assert (px(200 + 20, 13), px(349 + 20, 13)) == (rail, bar), "the chosen type's pill alone"
+    button, outline = 5 << 10 | 5 << 5 | 7, 12 << 10 | 12 << 5 | 15
+    assert (px(200 + 20, 13), px(349 + 20, 13), px(498 + 20, 13)) == (tint, button, button), "the types' buttons"
+    assert (px(349 + 20, 11), px(349, 27), px(647 + 20, 13)) == (outline, outline, bar), "their outlines, no fourth"
     assert (px(20, 157), px(2, 170)) == (tint, full), "the category's pill in the rail"
     cell = lambda i: (198 + 150 * (i & 3), 58 + 138 * (i >> 2))
     for i in range(7):
@@ -984,6 +986,8 @@ def model_grid(segs, shot=None):
         mu.mem_write(types + 0x30 * i, bytes(4))
         mu.mem_write(table + 48 * i + 0x28, bytes([i != 2]))    # the DSP has room for all but the third
     mu.mem_write(0x284E6660 + 4 * 3, struct.pack("<I", 0b011))  # and for the first two types
+    assert [bytes(mu.mem_read(0x281344CC + 0x68 * 3 + 26 * i, 7)).split(bytes(1))[0] for i in range(3)] == \
+        [b"Mono", b"Stereo", b"Legacy"] and f.word(0x28134480 + 4 * 3) == 3, "the stock's type table"
     mu.mem_write(0x281043E8, bytes.fromhex("00207047"))         # the selected block: the first, on DSP 0
     paint()
     for i in range(8):
@@ -994,6 +998,14 @@ def model_grid(segs, shot=None):
         assert (white not in seen and grey_ink in seen) if i == 2 else white in seen, ("not greyed by the room", i)
     bar_ink = lambda t: {px(xx, yy) for yy in range(14, 42) for xx in range(200 + 149 * t, 345 + 149 * t)}
     assert [white in bar_ink(t) for t in range(3)] == [True, True, False] and grey_ink in bar_ink(2),         ("the types by their room", [(white in bar_ink(t), grey_ink in bar_ink(t)) for t in range(3)])
+    for cat, shown in ((4, [True, True, False]), (12, [True, True, True]), (0, [False] * 3)):
+        mu.mem_write(0x28188EB8 + 0x4F, bytes([cat, 0, 0, 0]))
+        mu.mem_write(0x284E6660 + 4 * cat, struct.pack("<I", 15))
+        paint()
+        assert [white in bar_ink(t) for t in range(3)] == shown, ("types never seen", cat,
+                                                                   [white in bar_ink(t) for t in range(3)])
+    mu.mem_write(0x28188EB8 + 0x4F, bytes([3, 0, 0, 0]))
+    paint()
     mu.mem_write(0x28188EB8 + 0x43, bytes([1]))                  # the joystick on the filters: the same, not all grey
     paint()
     assert white in {px(cell(0)[0] + k, cell(0)[1] + j) for j in range(80, 132) for k in range(4, 142)}, "filters grey"

@@ -1294,30 +1294,11 @@ FAR static void model_pictures(u16 *fb)
     }
 }
 
-/* the types' names as the stock last showed them, a category's four of 16 bytes, for while it takes them away: SDRAM
- * the watch left alone, ours once its first word says so */
-#define TYPE_NAMES 0x29fa2000u
-#define TYPE_AT(cat, i) (TYPE_NAMES + 16 + 16 * (4 * (cat) + (i)))
+/* the stock's names of a category's types, 26 bytes each, and how many it has: read for while it takes them away */
+#define TYPE_NAMES 0x281344ccu
+#define TYPE_COUNTS 0x28134480u
 #define CATEGORY_COUNT 19
 #define FAVORITES 1                     /* the Favorites' category: its models are the favorites' own */
-
-FAR static void remember_types(int cat)
-{
-    if (R32(TYPE_NAMES) != 0x31505954u) {
-        for (int k = 4; k < 16 + 16 * 4 * CATEGORY_COUNT; k += 4)
-            R32(TYPE_NAMES + k) = 0;
-        R32(TYPE_NAMES) = 0x31505954u;
-    }
-    for (int i = 0; i < 4; i++) {
-        u32 w = TYPES + 0x30 * i, s = R32(w);
-        if (R8(w + 0x2a) == 1 && s - 0x28000000 < 0x2000000 && R8(s))
-            for (int k = 0; k < 15; k++) {
-                R8(TYPE_AT(cat, i) + k) = R8(s + k);
-                if (!R8(s + k))
-                    break;
-            }
-    }
-}
 
 #define FITS 0x28                       /* in a model's entry: the stock's own answer, 0 when the DSP has no room */
 #define TYPE_BITS 0x284e6660u           /* 19 words a DSP, a bit for each of a category's types with room for one */
@@ -1375,8 +1356,6 @@ static u32 inked[2][8] __attribute__((section(".data"))) = { { 0 } };   /* each 
 FAR static void model_grid(u16 *fb, int n)
 {
     int type, cat = listed(&type), column = R8(KEYS_VIEW + 0x43), preview = column < 2 && cat >= 0;
-    if (column == 1 || column == 2)
-        remember_types(cat < 0 ? 0 : cat);
     for (int i = 0; i < 8; i++) {
         int x, y, w, h;
         cell(2, i, &x, &y, &w, &h);
@@ -1442,8 +1421,64 @@ FAR static void model_grid(u16 *fb, int n)
     }
 }
 
-/* the grid's title and the types' names over the bar and the chosen type's pill (its rounded corners, left black by the
- * pill's drawing, take the bar's colour) */
+#define BUTTON C5(5, 5, 7)              /* a type's button, its outline, and those of one with no room */
+#define BUTTON_EDGE C5(12, 12, 15)
+#define BUTTON_OFF_EDGE C5(6, 6, 8)
+
+static u32 keyed[2][4] __attribute__((section(".data"))) = { { 0 } };   /* what each frame's button shows */
+static u32 pressed[2][4] __attribute__((section(".data"))) = { { 0 } }; /* its marks as we left it */
+
+/* the types as buttons in the bar: outlined, the chosen one in the category's colour, edged purple with the joystick on
+ * it. With the joystick on the categories the stock takes the types away: they come from its table then, the one whose
+ * models the grid shows as chosen */
+FAR static void type_buttons(u16 *fb, int n)
+{
+    if (R32(FONT) != 0x3546414c)
+        return;
+    int type, cat = listed(&type), column = R8(KEYS_VIEW + 0x43), gone = column == 0 && cat >= 0;
+    for (int i = 0; i < 4; i++) {
+        int x, y, w, h, length = 0, width, sel = 0, can = 0;
+        cell(1, i, &x, &y, &w, &h);
+        u32 widget = TYPES + 0x30 * i, s = R32(widget), hash = 5381;
+        if (gone) {
+            s = TYPE_NAMES + 0x68 * cat + 26 * i;
+            if (i >= (int)R32(TYPE_COUNTS + 4 * cat))
+                s = 0;
+            else
+                sel = i == type, can = type_fits(cat, i);
+        } else if (R8(widget + 0x2a) != 1 || s - 0x28000000 >= 0x2000000) {
+            s = 0;
+        } else {
+            sel = R8(widget + 0x18) == BOLD, can = offered(widget);
+        }
+        while (s && length < 16 && R8(s + length))
+            hash = hash * 33 + R8(s + length++);
+        u16 ground = TOPBAR, edge = TOPBAR;
+        if (length) {
+            int row = category();
+            ground = sel ? tint[row] : can ? BUTTON : CARD;
+            edge = sel && column == 1 ? CHOSEN_EDGE : sel ? edge_of[row] : can ? BUTTON_EDGE : BUTTON_OFF_EDGE;
+        } else {
+            hash = 0;
+        }
+        volatile u16 *p = fb + y * 800 + x;
+        u32 now = ((hash * 31 + ground) * 31 + edge) * 31 + can + 1;
+        if (keyed[n][i] == now && pressed[n][i] == marks(p, w, h))
+            continue;
+        keyed[n][i] = now;
+        plain(fb + y * 800 + x, w, h, TOPBAR);
+        if (length) {
+            rounded(fb, x, y, w, h, ground, edge, 0);
+            int shown = fits(s, length, 139, &width);
+            ink = can ? C5(31, 31, 31) : C5(12, 12, 13);
+            line_of(fb, s, shown, x + w / 2 - width / 2, 27, ground);
+            ink = C5(31, 31, 31);
+        }
+        pressed[n][i] = marks(p, w, h);
+    }
+}
+
+/* the grid's title over the bar */
 FAR static void grid_bar(u16 *fb)
 {
     bar(fb, BAR_ROWS - 1);
@@ -1452,26 +1487,6 @@ FAR static void grid_bar(u16 *fb)
         return;
     static const char title[] = "Change model";
     line_of(fb, (u32)title, 12, 44, 27, TOPBAR);
-    for (int i = 0; i < 4; i++) {
-        u32 w = TYPES + 0x30 * i, s = R32(w);
-        u16 edge, ground = model_ground(1, i, &edge);
-        int type, cat = listed(&type), gone = R8(KEYS_VIEW + 0x43) == 0 && cat >= 0 && R32(TYPE_NAMES) == 0x31505954u;
-        if (gone) {                                         /* the joystick in the categories: as last seen */
-            s = TYPE_AT(cat, i);
-            ground = 0;
-            if (!R8(s))
-                continue;
-        } else if (R8(w + 0x2a) != 1 || s - 0x28000000 >= 0x2000000) {
-            continue;
-        }
-        int n = 0, width;
-        while (n < 16 && R8(s + n))
-            n++;
-        n = fits(s, n, 141, &width);
-        ink = (gone ? type_fits(cat, i) : offered(w)) ? C5(31, 31, 31) : C5(12, 12, 13);
-        line_of(fb, s, n, 272 + 149 * i - width / 2, 27, ground ? ground : TOPBAR);
-        ink = C5(31, 31, 31);
-    }
 }
 
 static void place_models(void);
@@ -1519,7 +1534,7 @@ FAR static void model_pills(u16 *fb, int first)
         for (int side = first; side < 3 - grid; side++) {
             int x, y, w, h;
             u16 e, col = model_ground(side, i, &e);
-            if (!cell(side, i, &x, &y, &w, &h) || (grid && side == 1 && !col))
+            if (!cell(side, i, &x, &y, &w, &h) || (grid && side == 1))      /* the grid's types: buttons */
                 continue;
             /* the grid has no arrows: the joystick's column (categories, types) has its choice edged in purple */
             if (grid && col && side == R8(KEYS_VIEW + 0x43) && R8((side ? TYPES : CATEGORIES) + 0x30 * i + 0x18) == BOLD)
@@ -1569,6 +1584,7 @@ FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
     model_pills(fb, 0);
     if (grid) {
         grid_bar(fb);
+        type_buttons(fb, frame != FB0);
         model_grid(fb, frame != FB0);
         plain(fb + 54 * 800, 800, 2, 0);        /* and the ends of the stock's lines above the cards */
     }
@@ -2010,6 +2026,7 @@ FAR static void keep_grid(u16 *fb, int n)
 {
     colours();
     model_pills(fb, 0);
+    type_buttons(fb, n);
     model_grid(fb, n);
 }
 
