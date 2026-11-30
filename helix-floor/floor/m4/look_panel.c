@@ -42,7 +42,8 @@
  * back as it hides; lp_settings stands in the view's layer node for its paint.
  *
  * With the joystick left of the models the stock takes them away: the grid then shows the category's first eight from
- * the model table, and the bar its types, both dimmed.
+ * the model table, and the bar its types. In both, and with the joystick on the types, only what the DSP has no room for
+ * is grey.
  *
  * What the stock writes grey (no room on the DSP) is grey in the grid, its picture faded in both layouts.
  *
@@ -629,7 +630,7 @@ FAR static int cell(int side, int i, int *x, int *y, int *w, int *h)
         *w = side == 0 ? 240 : side == 1 ? 208 : 324;
         *h = 36;
     } else if (side == 0) {
-        *x = 4, *y = 55 + 33 * i, *w = 192, *h = 32;
+        *x = 2, *y = 55 + 33 * i, *w = 192, *h = 32;
     } else if (side == 1) {
         *x = 200 + 149 * i, *y = 11, *w = 145, *h = 32;
         return i < 4;
@@ -1318,6 +1319,15 @@ FAR static void remember_types(int cat)
     }
 }
 
+#define FITS 0x28                       /* in a model's entry: the stock's own answer, 0 when the DSP has no room */
+#define TYPE_BITS 0x284e6660u           /* 19 words a DSP, a bit for each of a category's types with room for one */
+
+FAR static int type_fits(int cat, int type)
+{
+    u32 which = 0, dsp = (SEL_BLOCK(&which) & 0xff) / 20;
+    return R32(TYPE_BITS + 4 * (19 * (dsp & 1) + cat)) >> type & 1;
+}
+
 /* the category and type the list is at, for the selected block's DSP */
 FAR static int listed(int *type)
 {
@@ -1388,6 +1398,7 @@ FAR static void model_grid(u16 *fb, int n)
                 if (cat == FAVORITES)                       /* by the name it was saved under */
                     s = ((u32 (*)(void))0x280b2dd9)() + 0x150 * i + 1;
                 hash = s;
+                can = R8(m + FITS) != 0;
             }
         } else {
             ground = model_ground(2, i, &edge);
@@ -1457,7 +1468,7 @@ FAR static void grid_bar(u16 *fb)
         while (n < 16 && R8(s + n))
             n++;
         n = fits(s, n, 141, &width);
-        ink = !gone && offered(w) ? C5(31, 31, 31) : C5(12, 12, 13);
+        ink = (gone ? type_fits(cat, i) : offered(w)) ? C5(31, 31, 31) : C5(12, 12, 13);
         line_of(fb, s, n, 272 + 149 * i - width / 2, 27, ground ? ground : TOPBAR);
         ink = C5(31, 31, 31);
     }
@@ -1480,7 +1491,7 @@ FAR static void place_models(void)
             u32 w = k == 0 ? MODELS + 0x30 * i : k == 1 ? CATEGORIES + 0x30 * i : k == 2 ? TYPES + 0x30 * i
                     : CATEGORY_ICONS + 0x24 * i;
             int kind = k < 3 ? TEXT : IMAGE;
-            int x = k == 0 ? NAME_X : k == 1 ? (grid ? 36 : 50) : k == 2 ? 265 : grid ? 16 : 25, y = low;
+            int x = k == 0 ? NAME_X : k == 1 ? (grid ? 39 : 50) : k == 2 ? 265 : grid ? 20 : 25, y = low;
             if (grid && k == 0)
                 y = 100 + 27 * i;                   /* out of the bar, under cards */
             if (grid && (k == 1 || k == 3))

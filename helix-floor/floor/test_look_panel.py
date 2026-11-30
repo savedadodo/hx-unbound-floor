@@ -875,13 +875,13 @@ def model_grid(segs, shot=None):
 
     mu.mem_write(FB0, bytes(768000))
     paint()
-    assert xy(models + 0x30 * 3, 8) == (524, 181) and xy(cats + 0x30 * 3, 8) == (36, 156)
-    assert xy(types + 0x30, 8) == (516, 12) and xy(cat_icons + 0x24 * 7, 0xC) == (16, 288)
+    assert xy(models + 0x30 * 3, 8) == (524, 181) and xy(cats + 0x30 * 3, 8) == (39, 156)
+    assert xy(types + 0x30, 8) == (516, 12) and xy(cat_icons + 0x24 * 7, 0xC) == (20, 288)
     assert (px(360, 2), px(700, 53)) == (bar, bar), "the bar"
     white = 0x7FFF
     assert any(px(x, y) == white for y in range(14, 42) for x in range(44, 240)), "no title"
     assert (px(200 + 20, 13), px(349 + 20, 13)) == (rail, bar), "the chosen type's pill alone"
-    assert (px(20, 157), px(4, 170)) == (tint, full), "the category's pill in the rail"
+    assert (px(20, 157), px(2, 170)) == (tint, full), "the category's pill in the rail"
     cell = lambda i: (198 + 150 * (i & 3), 58 + 138 * (i >> 2))
     for i in range(7):
         x, y = cell(i)
@@ -933,10 +933,10 @@ def model_grid(segs, shot=None):
     assert px(701, 25) == bar, "a leftover on the bar"
     assert any(px(x, y) == white for y in range(14, 42) for x in range(200, 345)), "no type name"
     edge = 22 << 10 | 14 << 5 | 28
-    for column, at_ in ((0, (4, 170)), (1, (200, 26)), (2, None)):
+    for column, at_ in ((0, (2, 170)), (1, (200, 26)), (2, None)):
         mu.mem_write(0x28188EB8 + 0x43, bytes([column]))
         paint()
-        assert (px(4, 170) == edge, px(200, 26) == edge) == (column == 0, column == 1), ("focus", column, px(4, 170), px(200, 26))
+        assert (px(2, 170) == edge, px(200, 26) == edge) == (column == 0, column == 1), ("focus", column, px(2, 170), px(200, 26))
     once = bytes(mu.mem_read(FB0, 768000))
     if shot:
         from PIL import Image
@@ -982,13 +982,23 @@ def model_grid(segs, shot=None):
     for i in range(8):
         mu.mem_write(models + 0x30 * i, bytes(4))
         mu.mem_write(types + 0x30 * i, bytes(4))
+        mu.mem_write(table + 48 * i + 0x28, bytes([i != 2]))    # the DSP has room for all but the third
+    mu.mem_write(0x284E6660 + 4 * 3, struct.pack("<I", 0b011))  # and for the first two types
+    mu.mem_write(0x281043E8, bytes.fromhex("00207047"))         # the selected block: the first, on DSP 0
     paint()
     for i in range(8):
         x, y = cell(i)
         assert px(x + 20, y + 4) == card, ("no preview card", i)
-        assert any(px(x + k, y + j) == grey_ink for j in range(80, 132) for k in range(4, 142)), ("no preview name", i)
-        assert not any(px(x + k, y + j) == white for j in range(80, 132) for k in range(4, 142)), ("preview not dim", i)
-    assert any(px(xx, yy) == grey_ink for yy in range(14, 42) for xx in range(200, 345)), "the types went"
+        seen = {px(x + k, y + j) for j in range(80, 132) for k in range(4, 142)}
+        # white text's soft edges pass through the grey: only the white tells
+        assert (white not in seen and grey_ink in seen) if i == 2 else white in seen, ("not greyed by the room", i)
+    bar_ink = lambda t: {px(xx, yy) for yy in range(14, 42) for xx in range(200 + 149 * t, 345 + 149 * t)}
+    assert [white in bar_ink(t) for t in range(3)] == [True, True, False] and grey_ink in bar_ink(2),         ("the types by their room", [(white in bar_ink(t), grey_ink in bar_ink(t)) for t in range(3)])
+    mu.mem_write(0x28188EB8 + 0x43, bytes([1]))                  # the joystick on the filters: the same, not all grey
+    paint()
+    assert white in {px(cell(0)[0] + k, cell(0)[1] + j) for j in range(80, 132) for k in range(4, 142)}, "filters grey"
+    mu.mem_write(0x28188EB8 + 0x43, bytes([0]))
+    paint()
     def pixels(i):
         x, y = cell(i)
         return [bytes(mu.mem_read(FB0 + 2 * ((y + k) * 800 + x), 2 * 146)) for k in range(134)]
@@ -1008,7 +1018,8 @@ def model_grid(segs, shot=None):
     mu.mem_write(0x280B20F0, bytes.fromhex("08207047"))
     mu.mem_write(0x28188EB8 + 0x4F, bytes([1, 0, 0, 0]))
     paint()
-    inked = lambda i: any(px(cell(i)[0] + k, cell(i)[1] + j) == grey_ink for j in range(80, 132) for k in range(4, 142))
+    inked = lambda i: any(px(cell(i)[0] + k, cell(i)[1] + j) in (white, grey_ink) for j in range(80, 132)
+                          for k in range(4, 142))
     assert inked(1) and not inked(0), "the favorites' preview not by their own names"
     for a, code in saved:
         mu.mem_write(a, code)
