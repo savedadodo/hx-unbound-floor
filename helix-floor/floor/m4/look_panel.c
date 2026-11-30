@@ -36,8 +36,10 @@
  * paint, runs it, then colours what is still black or an old card colour; the rectangle hook gives the stock's clears
  * inside a card the card's colour, so text drawn later sits on it.
  *
- * Global Settings: a dark title bar, and a card behind each of the six categories, the chosen one (its label widget
- * white) purple; lp_settings stands in that view's layer node the same way.
+ * Global Settings: a dark title bar with the mark, the title and the version smaller; six wide cards, each category's
+ * picture in a dark box at the left and its name beside it, the chosen one (its name widget white) purple; "Page n of m"
+ * (from the knob panel's page marker) beside the knobs' title. lp_gs places the widgets as the view shows and puts them
+ * back as it hides; lp_settings stands in the view's layer node for its paint.
  *
  * Model list: the chosen category (its name widget in the bold style) gets a pill in its colour, the chosen type a plain
  * pill, every model a card, the chosen one in the category's colour (lp_models, in that view's layer node). The knob
@@ -45,7 +47,7 @@
  * after they are drawn: the rectangle hook starts that clear under them.
  *
  * Global Settings also gets the lifted panel with purple dials (lp_gs in its layer node's show / hide handler pointer,
- * GS_ON); its categories sit higher to clear it.
+ * GS_ON).
  *
  * On the home screen the selected block's picture (the installed build's block pictures, as on its tile) is drawn over
  * the title's category icon. A NAM block, or one without a picture, keeps the icon.
@@ -53,6 +55,10 @@
  * Dials: lp_present runs before the stock frame present and draws a dial for each shown slider (its value and bright
  * colour), only on the home screen. A frame holding a dial whose slider is gone has
  * its leftover pixels wiped black.
+ *
+ * Two parts: this one in spare local SRAM, and the functions marked FAR in SDRAM (look_panel.py), which runs code about
+ * seven times slower and holds what runs only on menu screens and screen changes. Calls between the two go through the
+ * linker's long branches.
  *
  * Linked at VA: +0 .. +16 the five hooks' branches, +20 the present's, +24 the old present (set at install), +28 bits:
  * which dials each frame buffer holds, +32 / +36 the last and longest drawing time (10 us a tick), +40 the handler's
@@ -65,6 +71,8 @@ typedef unsigned char u8;
 typedef unsigned short u16;
 typedef unsigned int u32;
 
+#define FAR __attribute__((section(".far"), noinline))     /* in slow memory: menu screens and screen changes only */
+#define NEAR __attribute__((noinline))  /* a pixel loop FAR code calls: kept in the fast memory */
 #define R8(a) (*(volatile u8 *)(a))
 #define R32(a) (*(volatile u32 *)(a))
 
@@ -159,8 +167,6 @@ __attribute__((used)) static int move_y(u32 w, int y, int kind)
         return row(y + 48) - 48;
     if (in_home(w))
         return y >= 62 && y < 340 ? row(y) : y;
-    if (w - GS_VIEW < GS_SIZE)          /* the six categories' pictures and names: both rows up, clear of the panel */
-        return y >= 90 && y < 290 ? y - (y < 200 ? 14 : 19) : y;
     if (w - PANEL_LO >= PANEL_HI - PANEL_LO)
         return y;
     int title = w - TITLE_PICTURES < 4 * 0x24 || w - TITLE_TEXTS < 3 * 0x30;
@@ -223,7 +229,7 @@ __attribute__((naked, used)) void hook_size(void)   /* r1 width, r2 height */
 /* a widget set through its stock setter (the hooks may move it on). Its surface keeps the area it repaints (twice: w, h,
  * x, y), which the setter grows over the old place and the new, and the next paint would wipe all of it: set it to the
  * area it had, moved as far as the widget */
-static void set(u32 w, int kind, u32 x, int y)
+FAR static void set(u32 w, int kind, u32 x, int y)
 {
     u32 s = R32(w + SURFACE_AT[kind]), at = w + X_AT[kind], area[4];
     if (s && !(w < s && s <= w + 0x400))        /* not such a widget: a setter would write to a wild address */
@@ -240,7 +246,7 @@ static void set(u32 w, int kind, u32 x, int y)
 }
 
 /* every panel widget set again from its stock y, so the hooks place it for LIFTED and PL_ON now */
-static void replace(void)
+FAR static void replace(void)
 {
     ((void (*)(void))0x2808ee39)();             /* the UI's lock for the whole move (recursive: the setters take it too): */
     for (int k = 0; k < KNOWN; k++) {           /* no paint comes between a setter and its area being set right */
@@ -254,7 +260,7 @@ static void replace(void)
 /* in place of the home view's handler (event 0: being shown or hidden), which it calls. The panel goes back to stock
  * before a hide, so that its old places are cleared before the next screen paints (not over the model list), and is
  * lifted after a show */
-__attribute__((used)) static u32 lp_handler(u32 event, u32 shown, u32 view)
+FAR __attribute__((used)) static u32 lp_handler(u32 event, u32 shown, u32 view)
 {
     if (!event && !shown && LIFTED && !GS_ON) {
         LIFTED = 0;
@@ -269,10 +275,44 @@ __attribute__((used)) static u32 lp_handler(u32 event, u32 shown, u32 view)
     return result;
 }
 
-/* in place of Global Settings' show / hide handler, which it calls: the panel is lifted there too */
-__attribute__((used)) static u32 lp_gs(u32 event, u32 shown, u32 view)
+#define GS_TITLE 0x281888f0u            /* its title and version texts: +0x14 height, +0x18 font style */
+#define GS_VERSION 0x28188870u
+#define GS_LABELS 0x28188b10u           /* the six category names, 0x30 apart, and their pictures, 0x24 apart */
+#define GS_PICTURES 0x28188948u
+#define TAB_X(i) (16 + 260 * ((i) % 3))
+#define TAB_Y(i) (68 + 116 * ((i) / 3))
+#define TAB_W 248
+#define TAB_H 104
+
+static void set_font(u32 w, u32 height, u32 style, int x, int y)
 {
+    R32(w + 0x14) = height;
+    R32(w + 0x18) = style;
+    set(w, TEXT, (u32)x, y);
+}
+
+/* the settings view's widgets as design A places them (ours 1), or back where the stock has them */
+FAR static void place_gs(int ours)
+{
+    ((void (*)(void))0x2808ee39)();
+    for (int i = 0; i < 6; i++) {
+        int x = 199 + 201 * (i % 3), y = i < 3 ? 124 : 249;
+        set(GS_PICTURES + 0x24 * i, IMAGE, (u32)(ours ? TAB_X(i) + 46 : x), ours ? TAB_Y(i) + 52 : y);
+        set(GS_LABELS + 0x30 * i, TEXT, (u32)(ours ? TAB_X(i) + 166 : x), ours ? TAB_Y(i) + 40 : y + 34);
+    }
+    set_font(GS_TITLE, ours ? 30 : 50, ours ? 1 : 4, ours ? 44 : 4, ours ? 12 : 4);
+    set_font(GS_VERSION, ours ? 23 : 30, ours ? 0 : 3, ours ? 788 : 780, ours ? 16 : 20);
+    ((void (*)(void))0x2808ee45)();
+}
+
+/* in place of Global Settings' show / hide handler, which it calls: its widgets placed, the panel lifted there too */
+FAR __attribute__((used)) static u32 lp_gs(u32 event, u32 shown, u32 view)
+{
+    if (!event && shown)
+        place_gs(1);
     u32 result = ((u32 (*)(u32, u32, u32))R32(VA + 88))(event, shown, view);
+    if (!event && !shown)
+        place_gs(0);
     if (!event) {
         GS_ON = shown != 0;
         u32 on = GS_ON || R32(HOME_VIEW) == 1;
@@ -330,7 +370,7 @@ static void box_of(int side, int i, int *x, int *y, int *w, int *h)
 }
 
 /* the list's widgets into the rail and the cards (the stock places them as it builds the view) */
-static void place_presets(void)
+FAR static void place_presets(void)
 {
     ((void (*)(void))0x2808ee39)();
     for (int i = 0; i < 8; i++) {
@@ -355,13 +395,13 @@ static u16 ground(int side, int i) { return side ? chosen(1, i) ? CHOSEN : CARD 
 #define LABELS 0x28188b10u              /* its six category names, 0x30 apart: +0x1c colour, white for the chosen */
 #define PICTURES 0x28188948u            /* their pictures, 0x24 apart: +0xc centre x, +0x10 centre y, +0x14 w, +0x18 h */
 #define TOPBAR C5(2, 2, 3)
-#define BAR_ROWS 61
+#define BAR_ROWS 55
 
 /* category i's card */
 static void tab_box(int i, int *x, int *y)
 {
-    *x = 199 - 93 + 201 * (i % 3);
-    *y = (int)R32(LABELS + 0x30 * i + 0xc) - 70;        /* its name's y: 144 / 264 with the panel's knobs there */
+    *x = TAB_X(i);
+    *y = TAB_Y(i);
 }
 
 static u16 tab_ground(int i) { return R32(LABELS + 0x30 * i + 0x1c) == 0xffffff ? CHOSEN : CARD; }
@@ -455,7 +495,7 @@ __attribute__((used)) static void fill(u32 *regs)
                 regs[7] = C888(TOPBAR);
             for (int i = 0; i < 6; i++) {
                 tab_box(i, &bx, &by);
-                if (inside(x, y, w, h, bx + 2, by + 2, 182, 94))
+                if (inside(x, y, w, h, bx + 2, by + 2, TAB_W - 4, TAB_H - 4) && !inside(x, y, w, h, bx + 12, by + 24, 68, 56))
                     regs[7] = C888(tab_ground(i));
             }
         }
@@ -482,7 +522,7 @@ static int ours(u16 c, int border)
 
 /* a card of colour c with a 2 px edge (radius 9), only where the frame is black or an old card colour; bar: the pill's
  * purple bar at its left */
-static void rounded(u16 *fb, int x, int y, int w, int h, u16 c, u16 edge, int bar)
+NEAR static void rounded(u16 *fb, int x, int y, int w, int h, u16 c, u16 edge, int bar)
 {
     volatile u16 *p = fb + y * 800 + x;
     for (int j = 0; j < h; j++, p += 800)
@@ -508,7 +548,7 @@ static void rounded(u16 *fb, int x, int y, int w, int h, u16 c, u16 edge, int ba
 }
 
 /* a black pixel in n of a row: the stock draws every letter on a black box, which a card or the bar then fills */
-static int holes(const volatile u16 *p, int n)
+NEAR static int holes(const volatile u16 *p, int n)
 {
     for (int k = 0; k < n; k++)
         if (!p[k])
@@ -517,7 +557,7 @@ static int holes(const volatile u16 *p, int n)
 }
 
 /* row i of side's card, unless it is there */
-static void row_card(u16 *fb, int side, int i)
+FAR static void row_card(u16 *fb, int side, int i)
 {
     int x, y, w, h;
     box_of(side, i, &x, &y, &w, &h);
@@ -529,7 +569,7 @@ static void row_card(u16 *fb, int side, int i)
 }
 
 /* rows 0..rows-1 where black: the title bar's colour */
-static void bar(u16 *fb, int rows)
+NEAR static void bar(u16 *fb, int rows)
 {
     volatile u16 *p = fb;
     for (int k = 0; k < rows * 800; k++)
@@ -537,30 +577,80 @@ static void bar(u16 *fb, int rows)
             p[k] = TOPBAR;
 }
 
-/* the title bar and the six category cards, each unless it is there: a card's corner pixel, its edge and its picture's
- * corner (the stock draws the pictures on black) tell */
-static void settings_cards(u16 *fb)
+/* the mark beside the title: two chevrons, purple and blue */
+FAR static void mark(u16 *fb)
 {
-    volatile u16 *top = fb;
-    if (top[2 * 800 + 360] != TOPBAR || top[58 * 800 + 700] != TOPBAR)
-        bar(fb, BAR_ROWS);
-    for (int i = 0; i < 6; i++) {
-        int x, y;
-        tab_box(i, &x, &y);
-        if (y < 40 || y > 380)
-            continue;
-        u16 c = tab_ground(i), edge = c == CHOSEN ? CHOSEN_EDGE : c;
-        u32 pic = PICTURES + 0x24 * i;
-        int px = (int)R32(pic + 0xc) - (int)R32(pic + 0x14) / 2, py = (int)R32(pic + 0x10) - (int)R32(pic + 0x18) / 2;
-        volatile u16 *p = fb + y * 800 + x;
-        int hole = px >= x && px < x + 186 && py >= y && py < y + 98 && !fb[py * 800 + px];
-        /* the knob panel, painted after this view, clears the title's old place over a card: its lower corners tell */
-        if (hole || p[50 * 800 + 4] != c || p[50 * 800] != edge || p[94 * 800 + 4] != c || p[94 * 800 + 181] != c)
-            rounded(fb, x, y, 186, 98, c, edge, 0);
+    for (int j = 0; j < 20; j++) {
+        int k = (j < 10 ? j : 19 - j) * 6 / 10;
+        for (int t = 0; t < 3; t++) {
+            fb[(17 + j) * 800 + 14 + k + t] = C5(21, 14, 28);
+            fb[(17 + j) * 800 + 31 - k - t] = C5(13, 21, 30);
+        }
     }
 }
 
-__attribute__((used)) static u32 lp_settings(u32 frame, u32 b, u32 c, u32 d)
+/* the title bar and the six category cards, each unless it is there: the card's and the bar's own pixels tell, and a row
+ * through the texts (the stock draws every letter on a black box). A card holds a black box for its picture */
+FAR static void settings_cards(u16 *fb)
+{
+    volatile u16 *top = fb;
+    if (top[2 * 800 + 360] != TOPBAR || top[52 * 800 + 700] != TOPBAR || holes(top + 28 * 800 + 44, 744))
+        bar(fb, BAR_ROWS);
+    mark(fb);
+    for (int i = 0; i < 6; i++) {
+        int x, y;
+        tab_box(i, &x, &y);
+        u16 c = tab_ground(i), edge = c == CHOSEN ? CHOSEN_EDGE : c;
+        volatile u16 *p = fb + y * 800 + x;
+        /* the knob panel, painted after this view, clears the title's old place over a card: its lower corners tell */
+        if (p[52 * 800 + 4] != c || p[52 * 800] != edge || p[100 * 800 + 4] != c || p[100 * 800 + TAB_W - 5] != c ||
+            p[8 * 800 + 124] != c || holes(p + 52 * 800 + 90, TAB_W - 96))
+            rounded(fb, x, y, TAB_W, TAB_H, c, edge, 0);
+        if (p[26 * 800 + 14] == c)                          /* the picture's box: black behind and round the picture */
+            for (int j = 24; j < 80; j++)
+                for (int k = 12; k < 80; k++)
+                    if (p[j * 800 + k] == c)
+                        p[j * 800 + k] = 0;
+    }
+}
+
+#define FONT 0x29f80000u                /* the header module's font ("LAF5"): +16 + k atlas k's capital centre row, +24 + 4k
+                                         * its place; an atlas: 4 bytes, then per character from ' ' 8: advance, width,
+                                         * first row, rows, u32 place of its pixels (4 bits each, 8 a word) */
+#define MARKER 0x281b8930u              /* the knob panel's page marker, a rect widget: +4 x, +0xc width (800 / pages) */
+
+/* "Page n of m" right-aligned beside the knobs' title, in the font's small letters */
+FAR static void page_number(u16 *fb)
+{
+    int x = (int)R32(MARKER + 4), w = (int)R32(MARKER + 0xc);
+    if (R32(FONT) != 0x3546414c || w < 89 || w > 400 || x < 0 || x >= 800)
+        return;
+    char s[] = "Page 1 of 2";
+    s[5] = (char)('1' + (x + w / 2) / w);
+    s[10] = (char)('0' + (800 + w / 2) / w);
+    u32 atlas = FONT + R32(FONT + 24 + 4 * 4);
+    int at = 788;
+    for (int i = 0; s[i]; i++)
+        at -= R8(atlas + 4 + 8 * (s[i] - 32));
+    for (int j = 306; j < 332; j++)
+        for (int k = 660; k < 790; k++)
+            fb[j * 800 + k] = 0;
+    for (int i = 0; s[i]; i++) {
+        u32 g = atlas + 4 + 8 * (s[i] - 32);
+        int wide = R8(g + 1), rows = R8(g + 3);
+        const volatile u32 *p = (const volatile u32 *)(FONT + R32(g + 4));
+        u16 *row = fb + (319 - R8(FONT + 16 + 4) + R8(g + 2)) * 800 + at;
+        for (int j = 0; j < rows; j++, row += 800, p += (wide + 7) / 8)
+            for (int k = 0; k < wide; k++) {
+                int v = (int)(p[k >> 3] >> 4 * (k & 7) & 15), l = (v * 18 + 7) / 15;
+                if (v)
+                    row[k] = (u16)C5(l, l, l + 1);
+            }
+        at += R8(g);
+    }
+}
+
+FAR __attribute__((used)) static u32 lp_settings(u32 frame, u32 b, u32 c, u32 d)
 {
     u32 result = ((u32 (*)(u32, u32, u32, u32))R32(VA + 72))(frame, b, c, d);
     if (frame == FB0 || frame == FB0 + FB_SIZE)
@@ -569,7 +659,7 @@ __attribute__((used)) static u32 lp_settings(u32 frame, u32 b, u32 c, u32 d)
 }
 
 /* the model list's paint, then its cards */
-__attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
+FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
 {
     u32 result = ((u32 (*)(u32, u32, u32, u32))R32(VA + 80))(frame, b, c, d);
     if (frame != FB0 && frame != FB0 + FB_SIZE)
@@ -590,7 +680,7 @@ __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
 }
 
 /* the preset list's paint, then its cards */
-__attribute__((used)) static u32 lp_presets(u32 frame, u32 b, u32 c, u32 d)
+FAR __attribute__((used)) static u32 lp_presets(u32 frame, u32 b, u32 c, u32 d)
 {
     /* the pictures not drawn still erase their places, over rail and cards: shrink that to the frame's corner pixel */
     for (u32 w = PL_ICONS; w <= PL_ARROW; w += w == PL_ICONS + 7 * 0x24 ? PL_ARROW - w : 0x24) {
@@ -615,7 +705,7 @@ __attribute__((used)) static u32 lp_presets(u32 frame, u32 b, u32 c, u32 d)
 
 /* in place of the preset list's show / hide handler, which it calls. The title goes back to the panel before a hide;
  * as the list shows, its widgets are placed and the title moves up */
-__attribute__((used)) static u32 lp_pl(u32 event, u32 shown, u32 view)
+FAR __attribute__((used)) static u32 lp_pl(u32 event, u32 shown, u32 view)
 {
     if (!event && !shown && PL_ON) {
         PL_ON = 0;
@@ -1017,6 +1107,8 @@ __attribute__((used)) static void draw(u32 frame)
     if (R8(STATE60) && R32(HOME_VIEW) == 1)
         bridge((u16 *)frame);
     int settings = R32(SETTINGS_NODE) & GS_ON;
+    if (settings)
+        page_number((u16 *)frame);
     if (!settings && (!(R8(SCREEN0) & 1) || R32(HOME_VIEW) != 1 || R8(STATE60))) {
         for (int i = 0; i < 6; i++)             /* a menu leaves parts of the panel unpainted */
             if (DRAWN >> (8 * n + i) & 1)

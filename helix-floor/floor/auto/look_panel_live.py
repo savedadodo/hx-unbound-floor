@@ -271,6 +271,11 @@ def switch(p, pk, mode, code, read_local, saved=None):
             struct.pack_into("<I", code, old_at, now)
         if not p.bulk:
             p.enable_bulk()
+        far = open(lp.FAR_BIN, "rb").read()                 # the SDRAM part first: nothing branches to it yet
+        pk.screen()
+        p.write_bulk(lp.FAR_VA, far)
+        assert pk.read(lp.FAR_VA, len(far)) == far, "the SDRAM code did not read back: not switched on"
+        pk.screen()
         p.write_bulk(lp.VA, bytes(code))
         assert read_code(p, pk, read_local, lp.VA, len(code)) == bytes(code), "the code did not read back: not switched on"
         moves = stock_positions(Cached(pk))
@@ -346,6 +351,8 @@ def main():
                 print(f"drawing took {last / 100:.2f} ms last, {longest / 100:.2f} ms at most")
                 differ = sum(a != b for a, b in zip(have[KEPT + 16:], code[KEPT + 16:]))
                 print(f"bytes unlike the build: {differ} (up to {SEEN} are the drawn-dial table)")
+                far = open(lp.FAR_BIN, "rb").read()
+                print("SDRAM part as built:", pk.read(lp.FAR_VA, len(far)) == far)
                 return
             switch(p, pk, mode, code, header_live.read_local)
         finally:

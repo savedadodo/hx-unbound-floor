@@ -8,6 +8,7 @@ coverage, 4..7 the face's, 8..15 the angle from the vertical towards the side (0
 """
 import math
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "m4", "look_panel.c")
 BIN = os.path.join(HERE, "m4", "look_panel.bin")
 VA = 0x1008E500                 # after the header module, in the spare local SRAM stage 0 tested
-CODE_LIMIT = 12200               # dials and rows; the plan leaves them 7,044 beside the header, lock, toggle, Focus and reserve
+CODE_LIMIT = 0x10091000 - 0x1008E500    # up to the reserve at the top of the spare local SRAM
+FAR_VA = 0x29F90000             # the part in SDRAM: watched unchanged through use before it was taken (watch_range.py)
+FAR_LIMIT = 0x10000
+FAR_BIN = os.path.join(HERE, "m4", "look_panel_far.bin")
 DIAL = 72
 OUTER, WIDTH, FACE = 36.0, 5.0, 28.0
 FROM, LEN = 11, 25              # the pointer, from the centre
@@ -39,6 +43,8 @@ SECTIONS {
   . = %#x;
   .text : { KEEP(*(.text.entry)) *(.text*) *(.rodata*) }
   .data : { *(.data*) *(.bss*) *(COMMON) }
+  . = %#x;
+  .far : { *(.far*) }
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment) *(.note*) }
 }
 """
@@ -112,11 +118,29 @@ def header():
             f"static const short dial_sin[65] = {{ {d} }};\n")
 
 
+def parts(elf):
+    """The loaded sections of the linked file as two images: the one from VA and the one from FAR_VA."""
+    shoff, = struct.unpack_from("<I", elf, 32)
+    size, num = struct.unpack_from("<2H", elf, 46)
+    out = {VA: bytearray(), FAR_VA: bytearray()}
+    for i in range(num):
+        _, kind, flags, addr, offset, length = struct.unpack_from("<6I", elf, shoff + size * i)
+        if not flags & 2 or not length:                 # not loaded
+            continue
+        base = FAR_VA if addr >= FAR_VA else VA
+        assert addr >= base and kind in (1, 8), (hex(addr), kind)
+        image, end = out[base], addr - base + length
+        image.extend(bytes(max(0, end - len(image))))
+        if kind == 1:                                   # else zeroed memory (.bss)
+            image[addr - base:end] = elf[offset:offset + length]
+    return bytes(out[VA]), bytes(out[FAR_VA])
+
+
 def build():
     """Compile and link at VA -> the code bytes (also written to m4/look_panel.bin)."""
     with tempfile.TemporaryDirectory() as d:
-        ld, elf, binf = os.path.join(d, "m.ld"), os.path.join(d, "m.elf"), os.path.join(d, "m.bin")
-        open(ld, "w").write(LD % VA)
+        ld, elf = os.path.join(d, "m.ld"), os.path.join(d, "m.elf")
+        open(ld, "w").write(LD % (VA, FAR_VA))
         open(os.path.join(d, "look_dial.h"), "w").write(header())
         zig = [sys.executable, "-m", "ziglang"]
         env = dict(os.environ, ZIG_LOCAL_CACHE_DIR=os.path.join(d, "l"), ZIG_GLOBAL_CACHE_DIR=os.path.join(d, "g"))
@@ -124,13 +148,16 @@ def build():
                               "-fno-builtin", "-fno-sanitize=undefined", "-fno-unwind-tables",
                               "-fno-asynchronous-unwind-tables", "-nostdlib", "-g0", f"-DVA={VA:#x}", "-Wall", "-Werror",
                               "-I", d, "-Wl,-T," + ld, "-Wl,-e,entry", SRC, "-o", elf], check=True, timeout=180, env=env)
-        subprocess.run(zig + ["objcopy", "-O", "binary", elf, binf], check=True, timeout=60, env=env)
-        code = open(binf, "rb").read()
+        code, far = parts(open(elf, "rb").read())
     code += bytes(-len(code) % 4)
+    far += bytes(-len(far) % 4)
+    assert 0 < len(far) <= FAR_LIMIT, f"the SDRAM part is {len(far)} bytes"
     open(BIN, "wb").write(code)
+    open(FAR_BIN, "wb").write(far)
     return code
 
 
 if __name__ == "__main__":
     code = build()
-    print(f"code {len(code)} bytes at {VA:#x} (limit {CODE_LIMIT})")
+    print(f"code {len(code)} bytes at {VA:#x} (limit {CODE_LIMIT}), "
+          f"{os.path.getsize(FAR_BIN)} bytes at {FAR_VA:#x}")

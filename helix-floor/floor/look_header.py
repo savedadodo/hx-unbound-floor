@@ -35,7 +35,7 @@ IO = (("X", "None"), ("J", "Multi"), ("J", "Guitar"), ("J", "Aux"), ("J", "Varia
       ("R", "Send 1/2"), ("R", "Send 3/4"), ("U", "Digital"), ("U", "USB 1/2"), ("U", "USB 3/4"), ("U", "USB 5/6"),
       ("D", "From 1"))
 DRAWINGS = "JMURDX"
-PACKED = (None, None, "12345678", "DSP", "P0123456789%",  # the characters an atlas carries (None: all of ASCII)
+PACKED = (None, None, "12345678", "DSP", "P0123456789%age of",  # the characters an atlas carries (None: all of ASCII)
           "".join(sorted(set("".join(n for _, n in IO)))), "INOUT", DRAWINGS)
 SIDE = 38                                                 # as in the module: the snapshot digit's square
 

@@ -97,7 +97,9 @@ def main(path):
     f.mu.mem_write(upright + 4, struct.pack("<4i", 333, 0, 1, 350))
     f.mu.mem_write(live.BG_AT, struct.pack("<4s8xHH", b"HXBG", 52, 288))
     fill_stock = pk.read(live.FILL_AT, 8)
+    f.mu.mem_write(lp.FAR_VA, bytes(len(t.FAR)))
     live.switch(p, pk, "on", code, read_local, saved)
+    assert pk.read(lp.FAR_VA, len(t.FAR)) == open(lp.FAR_BIN, "rb").read(), "the SDRAM part is not there"
     assert pk.read(live.FILL_AT + 2, 4) == live.FILL_NEW and pk.read(live.BG_AT + 14, 2) == struct.pack("<H", 248)
     assert f.word(t.VALUES + 0xC) == 411 and f.word(t.SLIDERS + 4) == 369, "on did not move the standing panel"
     assert f.word(t.NAMES + 0xC) == 457
@@ -107,7 +109,7 @@ def main(path):
     moved_one = f.word(t.SLIDERS + 0x58)
     if moved_one:
         assert pk.read(moved_one, 16) == pk.read(moved_one + 16, 16), "the slider's surface still covers its old place"
-    assert f.word(label + 0xC) == 264, f.word(label + 0xC)
+    assert f.word(label + 0xC) == 283, "the loader moved a category (the module does, as it shows)"
     for n, (at, _) in lp.HOOKS.items():
         assert pk.read(at, 8) == live.hook(n), n
     assert f.word(live.PRESENT_LITERAL) == (lp.VA + lp.PRESENT_AT) | 1
