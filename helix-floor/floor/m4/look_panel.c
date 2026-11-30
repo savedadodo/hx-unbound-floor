@@ -49,6 +49,11 @@
  * Global Settings also gets the lifted panel with purple dials (lp_gs in its layer node's show / hide handler pointer,
  * GS_ON). Bypass and Controller Assign (the home view with their title shown) get the same purple dials.
  *
+ * Command Center, Global EQ, Rename and the two Assign screens get Global Settings' title bar, their titles placed and
+ * sized like its (once, while a title is as the stock builds it); the Command Center a card behind each picture.
+ *
+ * Tuner: its bars become rounded segments (greys bluish; lit colours stay) and the note sits on a card.
+ *
  * On the home screen the selected block's picture (the installed build's block pictures, as on its tile) is drawn over
  * the title's category icon. A NAM block, or one without a picture, keeps the icon.
  *
@@ -589,14 +594,22 @@ FAR static void mark(u16 *fb)
     }
 }
 
-/* the title bar and the six category cards, each unless it is there: the card's and the bar's own pixels tell, and a row
- * through the texts (the stock draws every letter on a black box). A card holds a black box for its picture */
-FAR static void settings_cards(u16 *fb)
+/* the title bar and its mark, unless it is there: two of its pixels and three rows through the texts tell (the stock
+ * draws every letter on a black box) */
+FAR static void title_bar(u16 *fb)
 {
     volatile u16 *top = fb;
-    if (top[2 * 800 + 360] != TOPBAR || top[52 * 800 + 700] != TOPBAR || holes(top + 28 * 800 + 44, 744))
+    if (top[2 * 800 + 360] != TOPBAR || top[52 * 800 + 700] != TOPBAR || holes(top + 16 * 800 + 44, 744) ||
+        holes(top + 28 * 800 + 44, 744) || holes(top + 40 * 800 + 44, 744))
         bar(fb, BAR_ROWS);
     mark(fb);
+}
+
+/* the title bar and the six category cards, each unless it is there: the card's own pixels tell, and a row through its
+ * text. A card holds a black box for its picture */
+FAR static void settings_cards(u16 *fb)
+{
+    title_bar(fb);
     for (int i = 0; i < 6; i++) {
         int x, y;
         tab_box(i, &x, &y);
@@ -648,6 +661,95 @@ FAR static void page_number(u16 *fb)
             }
         at += R8(g);
     }
+}
+
+#define COMMAND_NODE 0x28175388u        /* the Command Center's, Global EQ's and Rename's layer nodes: +0 bit 0 shown */
+#define GEQ_NODE 0x281753a0u
+#define RENAME_NODE 0x28175328u
+#define COMMAND_ICONS 0x281973acu       /* its 24 pictures, 0x24 apart, 347..356: the chosen one's is the even one */
+/* the titles of those screens, then Bypass Assign's and Controller Assign's (home view texts) */
+static const u32 TITLES[5] = { 0x2819737c, 0x28188778, 0x2818a3dc, HOME_VIEW + 0x1720, HOME_VIEW + 0x1750 };
+
+/* each title where Global Settings' is, and as small: only while it is as the stock builds it (big, in the corner) */
+FAR static void place_titles(void)
+{
+    for (int i = 0; i < 5; i++) {
+        u32 w = TITLES[i];
+        if (R32(w + 8) == 4 && R32(w + 0xc) == 4 && R32(w + 0x14) == 50 && R32(w + 0x18) == 4) {
+            ((void (*)(void))0x2808ee39)();
+            set_font(w, 30, 1, 44, 12);
+            ((void (*)(void))0x2808ee45)();
+        }
+    }
+}
+
+/* a card behind each of the Command Center's pictures, the chosen one's purple */
+FAR static void command_cards(u16 *fb)
+{
+    for (int i = 0; i < 24; i++) {
+        u32 w = COMMAND_ICONS + 0x24 * i, id = R32(w);
+        int tall = i >= 19 && i < 22;                       /* the three pedals */
+        int x = (int)R32(w + 0xc) - 40, y = tall ? 177 : (int)R32(w + 0x10) - 40, h = tall ? 172 : 80;
+        if (R8(w + 0x1d) != 1 || id - 347 >= 10 || x < 0 || x > 720 || y < BAR_ROWS || y > 349 - h)
+            continue;
+        u16 c = id & 1 ? CARD : CHOSEN, edge = id & 1 ? CARD : CHOSEN_EDGE;
+        volatile u16 *p = fb + y * 800 + x;
+        if (p[2 * 800 + 40] != c || p[40 * 800] != edge || holes(p + 40 * 800 + 2, 76))
+            rounded(fb, x, y, 80, h, c, edge, 0);
+    }
+}
+
+#define TUNER_NODE 0x28175340u
+#define TUNER_RECTS 0x2971d7e4u         /* its bars: 20 rect widgets 0x1c apart: +0 colour, +4 x, +8 bottom y, +0xc w,
+                                         * +0x10 h, +0x14 anchor (6 left, 7 centred) */
+
+/* a bar the stock has just painted (its top left pixel has its own colour): corners rounded, a grey one bluish */
+NEAR static void pill(u16 *fb, int x, int y, int w, int h, u16 was, u16 to)
+{
+    volatile u16 *p = fb + y * 800 + x;
+    if (*p != was)
+        return;
+    for (int j = 0; j < h; j++, p += 800)
+        for (int k = 0; k < w; k++) {
+            if (p[k] != was)
+                continue;
+            int cx = k < 8 ? 8 - k : k - (w - 9), cy = j < 8 ? 8 - j : j - (h - 9);
+            p[k] = cx > 0 && cy > 0 && (2 * cx - 1) * (2 * cx - 1) + (2 * cy - 1) * (2 * cy - 1) > 256 ? 0 : to;
+        }
+}
+
+/* the tuner: its bars as rounded segments, a card behind the note */
+FAR static void tuner(u16 *fb)
+{
+    for (int i = 0; i < 20; i++) {
+        u32 r = TUNER_RECTS + 0x1c * i, c = R32(r);
+        int w = (int)R32(r + 0xc), h = (int)R32(r + 0x10);
+        int x = (int)R32(r + 4) - (R8(r + 0x14) % 3) * w / 2, y = (int)R32(r + 8) - h;
+        if (w < 16 || w > 100 || h < 16 || h > 200 || x < 0 || x > 800 - w || y < 0 || y > 340 - h)
+            continue;
+        int red = c >> 19 & 31, green = c >> 11 & 31, blue = c >> 3 & 31;
+        u32 d = recolour((u32)w, (u32)h, c);                /* as the rectangle hook has drawn it */
+        u16 was = (u16)C5(d >> 19 & 31, d >> 11 & 31, d >> 3 & 31);
+        int grey = red == green && green == blue;
+        pill(fb, x, y, w, h, was, grey ? (u16)C5(red * 10 / 16, red * 10 / 16, red * 13 / 16) : was);
+    }
+    volatile u16 *p = fb + 12 * 800 + 316;                  /* the note and its sharp sit on black boxes */
+    if (p[2 * 800 + 92] != CARD || holes(p + 70 * 800 + 2, 180) || holes(p + 130 * 800 + 2, 180))
+        rounded(fb, 316, 12, 184, 156, CARD, CARD, 0);
+}
+
+/* the title bar on the other titled screens, the Command Center's cards, the tuner */
+FAR static void titled(u16 *fb)
+{
+    place_titles();
+    int command = R32(COMMAND_NODE) & 1;
+    if (command || (R32(GEQ_NODE) & 1) || (R32(RENAME_NODE) & 1) ||
+        (R32(HOME_VIEW) == 1 && (R8(TITLES[3] + 0x2a) == 1 || R8(TITLES[4] + 0x2a) == 1)))
+        title_bar(fb);
+    if (command)
+        command_cards(fb);
+    if (R32(TUNER_NODE) & 1)
+        tuner(fb);
 }
 
 FAR __attribute__((used)) static u32 lp_settings(u32 frame, u32 b, u32 c, u32 d)
@@ -1084,16 +1186,8 @@ static void thumbnail(u16 *fb, int n)
     int s = 36;
     u32 from = picture_of_selected(&s);
     u16 *at = fb + THUMB_Y * 800 + THUMB_X;
-    if (!from) {
-        if (thumbed[n]) {                       /* ours goes: black, and the stock icon drawn again */
-            for (int j = 0; j < 38; j++)
-                for (int i = 0; i < 38; i++)
-                    at[j * 800 + i] = 0;
-            thumbed[n] = 0;
-            ((void (*)(void))0x2808ee39)();
-            ((void (*)(u32))0x2808ee29)(R32(TITLE_PICTURES + 0x20));
-            ((void (*)(void))0x2808ee45)();
-        }
+    if (!from) {                                /* ours goes, what the stock drew there since stays */
+        unthumb(fb, n);
         return;
     }
     const volatile u16 *src = (const volatile u16 *)from;
@@ -1112,13 +1206,14 @@ __attribute__((used)) static void draw(u32 frame)
     int n = frame == FB0 ? 0 : frame == FB0 + FB_SIZE ? 1 : -1;
     if (n < 0)
         return;
+    titled((u16 *)frame);
     if (R8(STATE60) && R32(HOME_VIEW) == 1)
         bridge((u16 *)frame);
     int settings = R32(SETTINGS_NODE) & GS_ON;
     if (settings)
         page_number((u16 *)frame);
     /* Bypass and Controller Assign are the home view under another title, the knob panel raised: dials there too */
-    if (R32(HOME_VIEW) == 1 && (R8(HOME_VIEW + 0x174a) == 1 || R8(HOME_VIEW + 0x177a) == 1))
+    if (R32(HOME_VIEW) == 1 && (R8(TITLES[3] + 0x2a) == 1 || R8(TITLES[4] + 0x2a) == 1))
         settings = 1;                   /* drawn as on the settings: no title picture, purple dials */
     if (!settings && (!(R8(SCREEN0) & 1) || R32(HOME_VIEW) != 1 || R8(STATE60))) {
         for (int i = 0; i < 6; i++)             /* a menu leaves parts of the panel unpainted */

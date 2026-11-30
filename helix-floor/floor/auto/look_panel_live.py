@@ -83,6 +83,8 @@ CATEGORY = ((0x28188B10, 0x30, 6, "text", 8), (0x28188948, 0x24, 6, "image", 0xC
 PRESET_LIST = ((0x2818B0AC, 0x30, 8, "text", 8, 50), (0x2818B6F0, 0x30, 8, "text", 8, 77),
                (0x2818BA20, 0x30, 8, "text", 8, 350), (0x2818BDB8, 0x30, 8, "text", 8, 414),
                (0x2818B3E4, 0x24, 2, "image", 0xC, 350), (0x2818C0E0, 0x1C, 1, "rect", 4, 333))
+# the titles the module places on the other titled screens (m4/look_panel.c TITLES): stock x 4, y 4, height 50, style 4
+TITLES = (0x2819737C, 0x28188778, 0x2818A3DC, 0x2818C21C + 0x1720, 0x2818C21C + 0x1750)
 KEPT = 24                                               # the module's words from here change while it runs (+24..+39)
 SEEN = 96 + 64 * 4 + 72                                 # and its tables (drawn dials, known widgets) and two words
 
@@ -207,6 +209,19 @@ def wipe_height(p, pk, read_local, on):
         p.patch_atomic(at, data)
 
 
+def restore_titles(p, pk):
+    """Each title the module made small (height 30, style 1) as the stock has it again."""
+    moves = []
+    for w in TITLES:
+        if pk.read(w + 0x14, 8) == struct.pack("<2I", 30, 1) and is_widget(pk, w, "text"):
+            if not p.bulk:
+                p.enable_bulk()
+            pk.screen()
+            p.write_bulk(w + 0x14, struct.pack("<2I", 50, 4))
+            moves.append([w, 4, 4, "text"])
+    reposition(p, pk, moves)
+
+
 def focus_height(p, pk, read_local, on):
     """Focus View's scene to row 325 (on) or 339 again. -> a note when the background's header is not loaded yet (the
     picture module reads it the first time Focus View shows)."""
@@ -319,6 +334,7 @@ def switch(p, pk, mode, code, read_local, saved=None):
             p.patch_atomic(lp.HOOKS[n][0], bytes.fromhex(STOCK[n]))
     p.patch_atomic(PROBE_AT, struct.pack("<I", PROBE_OLD))
     focus_height(p, pk, read_local, False)
+    restore_titles(p, pk)
     if os.path.exists(saved or SAVED):
         with open(saved or SAVED) as f:
             reposition(p, pk, json.load(f))

@@ -604,6 +604,15 @@ def thumbnails(segs):
     assert not any(v for row in run() for v in row) and not marked
     block["pid"] = 12
     run()
+    for k in range(6):                                          # an empty preset: the stock's hand icon, drawn before we
+        mu.mem_write(FB0 + 2 * ((305 + k) * 800 + 12), struct.pack("<20H", *[0x4210] * 20))     # go, stays
+    block["pid"] = 380
+    got = [v for row in run() for v in row]
+    assert got.count(0x4210) == 120 and sum(v != 0 for v in got) == 120, ("the stock icon was blacked", got.count(0x4210))
+    marked.clear()
+    mu.mem_write(FB0, bytes(768000))
+    block["pid"] = 12
+    run()
     mu.mem_write(SCREEN0, b"\x00")                             # a menu: ours goes, the stock's pixel stays, icon asked for
     mu.mem_write(FB0 + 2 * (305 * 800 + 10), struct.pack("<H", 0x7FFF))
     marked.clear()
@@ -620,6 +629,119 @@ def thumbnails(segs):
     mu.mem_write(FB0, bytes(768000))
     assert not any(v for row in run() for v in row), "drawn on another screen"
     print("thumbnail: the block's picture beside its name, only on the home screen")
+
+
+def titled_screens(segs):
+    """Command Center, Global EQ, Rename and Assign: the title placed once from the stock's place, a bar with the mark;
+    the Command Center a card behind each picture, the chosen one purple; no bar elsewhere."""
+    f = Floor(segs, True)
+    mu = f.mu
+    card, picked, edge, bar = 2 << 10 | 3 << 5 | 4, 5 << 10 | 3 << 5 | 7, 22 << 10 | 14 << 5 | 28, 2 << 10 | 2 << 5 | 3
+    command, geq, rename = 0x28175388, 0x281753A0, 0x28175328
+    titles = (0x2819737C, 0x28188778, 0x2818A3DC, HOME_VIEW + 0x1720, HOME_VIEW + 0x1750)
+    mu.mem_write(0x28194000, bytes(0x5000))
+    for w in titles:
+        mu.mem_write(w + 8, struct.pack("<2i", 4, 4) + struct.pack("<3I", 300, 50, 4))
+    odd = titles[1]                                             # one the stock has set otherwise: left alone
+    mu.mem_write(odd + 8, struct.pack("<2i", 100, 4))
+    icons = 0x281973AC
+    places = [(43 + 88 * i, 124, 28, 40, 4, 347) for i in range(6)]
+    places += [(43 + 88 * (i % 6), 217 + 92 * (i // 6), 36, 40, 4, 355) for i in range(12)]
+    places += [(571, 124, 36, 40, 4, 355), (571, 193, 58, 140, 1, 349), (660, 193, 56, 135, 1, 351),
+               (748, 193, 56, 135, 1, 351), (660, 124, 30, 34, 4, 354), (748, 124, 30, 34, 4, 353)]
+    places[0] = (43, 124, 28, 40, 4, 348)                       # chosen
+    for i, (x, y, w, h, anchor, pic) in enumerate(places):
+        mu.mem_write(icons + 0x24 * i, struct.pack("<I", pic) + bytes(8) + struct.pack("<4i2B", x, y, w, h, anchor, 1))
+    px = lambda x, y: struct.unpack("<H", mu.mem_read(FB0 + 2 * (y * 800 + x), 2))[0]
+
+    def run():
+        mu.ctl_flush_tb()
+        assert f.call(lp.VA + lp.PRESENT_AT, FB0, count=90_000_000) == 0x77
+
+    for node in (command, geq, rename, None):
+        for n in (command, geq, rename):
+            mu.mem_write(n, struct.pack("<I", n == node))
+        mu.mem_write(FB0, bytes(768000))
+        mu.mem_write(FB0 + 2 * (124 * 800 + 43), struct.pack("<H", 0x7FFF))       # an icon's pixel, a title's
+        mu.mem_write(FB0 + 2 * (25 * 800 + 60), struct.pack("<H", 0x7FFF))
+        run()
+        want = bar if node else 0
+        assert (px(360, 2), px(700, 54), px(700, 55), px(60, 25)) == (want, want, 0, 0x7FFF), ("bar", node)
+        assert px(14, 17) == (21 << 10 | 14 << 5 | 28 if node else 0), ("mark", node)
+        if node != command:
+            assert px(20, 100) == 0, "cards off the Command Center"
+            continue
+        assert (px(43, 124), px(20, 100), px(3, 124), px(2, 124)) == (0x7FFF, picked, edge, 0), "the chosen card"
+        assert (px(108, 100), px(91, 124)) == (card, card)
+        assert (px(540, 330), px(540, 348), px(540, 349), px(720, 200), px(20, 340)) == (card, card, 0, card, card)
+        once = bytes(mu.mem_read(FB0, 768000))
+        run()
+        assert bytes(mu.mem_read(FB0, 768000)) == once, "a second frame changed the cards"
+        mu.mem_write(icons, struct.pack("<I", 347))             # the selection moves: the stock draws both anew
+        mu.mem_write(icons + 0x24, struct.pack("<I", 348))
+        for x in (30, 118):
+            for j in range(104, 144):
+                mu.mem_write(FB0 + 2 * (j * 800 + x), bytes(2 * 26))
+        run()
+        assert (px(43, 120), px(3, 124), px(131, 120), px(91, 124)) == (card, card, picked, edge), "selection"
+    at = lambda w: struct.unpack("<2i3I", mu.mem_read(w + 8, 20))
+    assert all(at(w) == (44, 12, 300, 30, 1) for w in titles if w != odd), [at(w) for w in titles]
+    assert at(odd) == (100, 4, 300, 50, 4)
+    mu.mem_write(HOME_VIEW, struct.pack("<I", 1))
+    for flag in (0x174A, 0x177A, None):
+        for a in (0x174A, 0x177A):
+            mu.mem_write(HOME_VIEW + a, bytes([a == flag]))
+        mu.mem_write(FB0, bytes(768000))
+        run()
+        assert (px(360, 2) == bar) == (flag is not None), ("assign", flag)
+    print("titled screens: titles placed once, a bar with the mark; Command Center cards follow the selection")
+
+
+def tuner_screen(segs):
+    """The tuner: a freshly painted bar gets rounded corners (a grey one bluish, a lit one its colour), once; the note's
+    card; nothing when the tuner is not shown."""
+    f = Floor(segs, True)
+    mu = f.mu
+    rects, card = 0x2971D7E4, 2 << 10 | 3 << 5 | 4
+    bars = [(19 + 77 * i, 329, 70, 155, 6, 0x808080) for i in range(10)]
+    bars += [(173 + 77 * i, 196, 70, 22, 6, 0x5A5A5A) for i in range(6)]
+    bars += [(250 + 231 * i, 329, 28, 155, 7, 0xFF0000) for i in range(3)] + [(158, 196, 28, 22, 7, 0xEAD82F)]
+    bars[19] = (900, 196, 28, 22, 7, 0xEAD82F)                 # off the screen: left alone
+    for i, (x, y, w, h, anchor, c) in enumerate(bars):
+        mu.mem_write(rects + 0x1C * i, struct.pack("<I4i2I", c, x, y, w, h, anchor | 0x100, 0))
+    five = lambda c: (c >> 19 & 31) << 10 | (c >> 11 & 31) << 5 | (c >> 3 & 31)
+    px = lambda x, y: struct.unpack("<H", mu.mem_read(FB0 + 2 * (y * 800 + x), 2))[0]
+
+    def paint(x, y, w, h, c):
+        for j in range(h):
+            mu.mem_write(FB0 + 2 * ((y + j) * 800 + x), struct.pack("<H", five(c)) * w)
+
+    def run():
+        mu.ctl_flush_tb()
+        assert f.call(lp.VA + lp.PRESENT_AT, FB0, count=90_000_000) == 0x77
+
+    mu.mem_write(FB0, bytes(768000))
+    run()
+    assert not any(mu.mem_read(FB0, 768000)), "drawn off the tuner"
+    mu.mem_write(0x28175340, struct.pack("<I", 1))
+    paint(19, 174, 70, 155, 0x4A4E59)                          # 0x808080 as the rectangle hook draws it
+    paint(236, 174, 28, 155, 0xFF0000)
+    paint(380, 50, 40, 60, 0xFFFFFF)                            # the note
+    run()
+    grey = 10 << 10 | 10 << 5 | 13
+    assert (px(19, 174), px(88, 328), px(54, 174), px(19, 250), px(54, 250)) == (0, 0, grey, grey, grey), "grey bar"
+    assert (px(236, 174), px(250, 174), px(263, 328), px(250, 250)) == (0, five(0xFF0000), 0, five(0xFF0000)), "lit bar"
+    assert (px(400, 80), px(330, 80), px(400, 14), px(316, 12), px(499, 167)) == (five(0xFFFFFF), card, card, 0, 0)
+    once = bytes(mu.mem_read(FB0, 768000))
+    run()
+    assert bytes(mu.mem_read(FB0, 768000)) == once, "a second frame changed the tuner"
+    paint(19, 174, 70, 155, 0x4A4E59)                           # the stock paints again, the note's box cleared
+    for j in range(50, 150):
+        mu.mem_write(FB0 + 2 * (j * 800 + 353), bytes(2 * 95))
+    run()
+    assert bytes(mu.mem_read(FB0 + 2 * (250 * 800), 1600)) == once[2 * 250 * 800:2 * 251 * 800]
+    assert (px(400, 80), px(19, 174)) == (card, 0)
+    print("tuner: rounded segments once per paint, a card behind the note")
 
 
 def screens(segs):
@@ -856,5 +978,7 @@ if __name__ == "__main__":
     model_cards(segs)
     settings_knobs(segs)
     thumbnails(segs)
+    titled_screens(segs)
+    tuner_screen(segs)
     dials(segs, sys.argv[2] if len(sys.argv) > 2 else None)
     print("OK")
