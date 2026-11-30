@@ -85,6 +85,7 @@ PRESET_LIST = ((0x2818B0AC, 0x30, 8, "text", 8, 50), (0x2818B6F0, 0x30, 8, "text
                (0x2818B3E4, 0x24, 2, "image", 0xC, 350), (0x2818C0E0, 0x1C, 1, "rect", 4, 333))
 # the titles the module places on the other titled screens (m4/look_panel.c TITLES): stock x 4, y 4, height 50, style 4
 TITLES = (0x2819737C, 0x28188778, 0x2818A3DC, 0x2818C21C + 0x1720, 0x2818C21C + 0x1750)
+NAMES, NAME_X, NAME_STOCK = 0x28189FF4, 524, 483        # the model list's names, moved by the module
 KEPT = 24                                               # the module's words from here change while it runs (+24..+39)
 SEEN = 96 + 64 * 4 + 72                                 # and its tables (drawn dials, known widgets) and two words
 
@@ -222,6 +223,16 @@ def restore_titles(p, pk):
     reposition(p, pk, moves)
 
 
+def restore_names(p, pk):
+    """The model list's names the module moved right of their pictures, back where the stock has them."""
+    moves = []
+    for i in range(8):
+        w = NAMES + 0x30 * i
+        if pk.read(w + 8, 8) == struct.pack("<2i", NAME_X, 25 + 39 * i) and is_widget(pk, w, "text"):
+            moves.append([w, NAME_STOCK, 25 + 39 * i, "text"])
+    reposition(p, pk, moves)
+
+
 def focus_height(p, pk, read_local, on):
     """Focus View's scene to row 325 (on) or 339 again. -> a note when the background's header is not loaded yet (the
     picture module reads it the first time Focus View shows)."""
@@ -335,6 +346,7 @@ def switch(p, pk, mode, code, read_local, saved=None):
     p.patch_atomic(PROBE_AT, struct.pack("<I", PROBE_OLD))
     focus_height(p, pk, read_local, False)
     restore_titles(p, pk)
+    restore_names(p, pk)
     if os.path.exists(saved or SAVED):
         with open(saved or SAVED) as f:
             reposition(p, pk, json.load(f))

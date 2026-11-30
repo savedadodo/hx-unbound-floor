@@ -744,6 +744,73 @@ def tuner_screen(segs):
     print("tuner: rounded segments once per paint, a card behind the note")
 
 
+def list_pictures(segs):
+    """The model list: each row's picture found by its name in the stock's own model table, on the row's card colour; an
+    unknown name and the NAM block get none; the names moved right once."""
+    f = Floor(segs, True)
+    mu = f.mu
+    models, icons, card = 0x28189FF4, 0x29A00000, 2 << 10 | 3 << 5 | 4
+    mu.mem_write(icons, struct.pack("<I2H", 0x49505848, 36, 833))
+    mu.mem_write(icons + 12, struct.pack("<2H", 4, 6))
+    mu.mem_write(icons + 144, bytes([255]) * (2 * 833))
+    art = [(i * 7 + j * 131) & 0x7FFF if i % 5 else 0 for j in range(36) for i in range(36)]
+    for slot, pid in ((1, 476), (2, 119), (3, 809)):                      # Xotic SP Comp, Deluxe Comp
+        mu.mem_write(icons + 144 + 2 * pid, struct.pack("<H", slot))
+    mu.mem_write(icons + 5120 + 1 * 6 * 512, struct.pack("<1296H", *art))
+    mu.mem_write(icons + 5120 + 2 * 6 * 512, struct.pack("<1296H", *art[::-1]))
+    art3 = [v ^ 0x1234 for v in art]                            # an amp: its list is in local memory
+    mu.mem_write(icons + 5120 + 3 * 6 * 512, struct.pack("<1296H", *art3))
+    mu.mem_write(icons + 1912, struct.pack("<H", 380))
+    names = [b"Xotic SP Comp", b"Deluxe Comp", b"No Such Model", b"NAM A2 Lite", b"Xotic SP Com", b"Hiwatt DR103"]
+    mu.mem_write(0x28175358, struct.pack("<I", 1))
+    for i in range(8):
+        w = models + 0x30 * i
+        buf = 0x28700000 + 32 * i
+        name = names[i] if i < len(names) else b""
+        mu.mem_write(buf, name + bytes(32 - len(name)))
+        mu.mem_write(w, struct.pack("<I", buf))
+        mu.mem_write(w + 8, struct.pack("<2i", 483, 25 + 39 * i))
+        mu.mem_write(w + 0x18, bytes([3]))
+        mu.mem_write(w + 0x2A, bytes([i < 6]))
+        mu.mem_write(w + 0x2C, bytes(4))
+    for k in range(8):
+        for base in (0x281897CC, 0x28189C14):
+            mu.mem_write(base + 0x30 * k + 0x2A, bytes(1))
+    mu.mem_write(lp.VA + lp.OLD_MODELS_AT, struct.pack("<I", OLD | 1))
+    mu.mem_write(FB0, bytes(768000))
+
+    def shot(i):
+        return [struct.unpack("<36H", mu.mem_read(FB0 + 2 * ((24 + 39 * i + j) * 800 + 484), 72)) for j in range(32)]
+
+    def want(src):
+        return [tuple(v or card for v in src[36 * j:36 * j + 36]) for j in range(2, 34)]
+
+    def paint():
+        mu.ctl_flush_tb()
+        assert f.call(lp.VA + lp.MODELS_AT, FB0, 0, 0, count=200_000_000) == 0x77
+
+    mu.mem_write(FB0 + 2 * (30 * 800 + 521), struct.pack("<H", 0x7FFF))      # a name's leftover beside the picture
+    mu.mem_write(FB0 + 2 * (30 * 800 + 524), struct.pack("<H", 0x7FFF))      # the name itself
+    paint()
+    edge = [struct.unpack("<H", mu.mem_read(FB0 + 2 * (30 * 800 + x), 2))[0] for x in (480, 521, 524)]
+    assert edge == [card, card, 0x7FFF], edge
+
+    assert shot(0) == want(art), "first row's picture"
+    assert shot(1) == want(art[::-1]), "second row's picture"
+    blank = want([0] * 1296)
+    assert shot(2) == blank and shot(3) == blank and shot(4) == blank, "pictures for unknown names or the NAM block"
+    assert shot(5) == want(art3), "an amp"
+    assert not any(v for row in shot(6) for v in row), "a picture on a hidden row"
+    mu.mem_write(0x28700000, b"Deluxe Comp" + bytes(3))         # the list scrolls
+    paint()
+    assert shot(0) == want(art[::-1]), "the picture did not follow the name"
+    mu.mem_write(models + 8, struct.pack("<2i", 483, 25))      # the stock builds a row again: moved before it draws
+    paint()
+    at = [struct.unpack("<2i", mu.mem_read(models + 0x30 * i + 8, 8)) for i in range(8)]
+    assert at == [(524, 25 + 39 * i) for i in range(8)], at
+    print("model list pictures: found by name, follow scrolling, names moved right of them")
+
+
 def screens(segs):
     """The home view hidden: every panel widget back where the stock puts it; shown: lifted again."""
     stock, f = Floor(segs, False), Floor(segs, True)
@@ -980,5 +1047,6 @@ if __name__ == "__main__":
     thumbnails(segs)
     titled_screens(segs)
     tuner_screen(segs)
+    list_pictures(segs)
     dials(segs, sys.argv[2] if len(sys.argv) > 2 else None)
     print("OK")

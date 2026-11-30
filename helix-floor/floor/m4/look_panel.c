@@ -44,7 +44,8 @@
  * Model list: the chosen category (its name widget in the bold style) gets a pill in its colour, the chosen type a plain
  * pill, every model a card, the chosen one in the category's colour (lp_models, in that view's layer node). The knob
  * panel's title, moved back to its stock place as the list opens, clears from its old place down over the lowest rows
- * after they are drawn: the rectangle hook starts that clear under them.
+ * after they are drawn: the rectangle hook starts that clear under them. A model's picture (the block picture, found by
+ * the row's name in the stock's model table) is at the left of its card, its name moved right of it.
  *
  * Global Settings also gets the lifted panel with purple dials (lp_gs in its layer node's show / hide handler pointer,
  * GS_ON). Bypass and Controller Assign (the home view with their title shown) get the same purple dials.
@@ -760,9 +761,99 @@ FAR __attribute__((used)) static u32 lp_settings(u32 frame, u32 b, u32 c, u32 d)
     return result;
 }
 
-/* the model list's paint, then its cards */
+#define ICONS 0x29a00000u               /* the block picture store in RAM (m4/focus_emmc.s): "HXPI", +4 u16 size, +6 u16
+                                         * preset ids, +12 u16 pictures, +14 u16 sectors a picture, +144 u16 picture[id],
+                                         * +1912 the NAM block's id; the pictures from 5120 on */
+
+/* preset id's picture in the store (its address and side), or 0; the NAM block has none of its own */
+FAR static u32 stored_picture(u32 id, int *side)
+{
+    int s = *(volatile u16 *)(ICONS + 4);
+    if (R32(ICONS) != 0x49505848u || s < 1 || s > 38 || id >= *(volatile u16 *)(ICONS + 6) ||
+        id == *(volatile u16 *)(ICONS + 1912))
+        return 0;
+    u32 p = *(volatile u16 *)(ICONS + 144 + 2 * id);
+    if (p >= *(volatile u16 *)(ICONS + 12))
+        return 0;
+    *side = s;
+    return ICONS + 5120 + p * *(volatile u16 *)(ICONS + 14) * 512;
+}
+
+#define MODEL_TABLE 0x28134220u         /* the stock's models: a list per category and type (19 x 4) of 48-byte entries, */
+#define MODEL_COUNTS 0x28134350u        /* +0xc u16 preset id, +0xe the name; and the lists' lengths */
+#define NAME_X 524                      /* the model names, moved from 483 to make room for the pictures */
+#define NAME_STOCK 483
+
+static u32 named[8] __attribute__((section(".data"))) = { 0 };          /* each row's name, hashed, and its picture */
+static u32 pictured[8] __attribute__((section(".data"))) = { 0 };
+
+/* the picture of the first model called name (0: none) */
+FAR static u32 picture_of_name(u32 name)
+{
+    for (int k = 0; k < 19 * 4; k++) {
+        u32 e = R32(MODEL_TABLE + 4 * k), n = R32(MODEL_COUNTS + 4 * k);
+        if ((e - 0x28000000 >= 0x1000000 && e - 0x10000000 >= 0x100000) || n > 200)    /* amps: local */
+            continue;
+        for (; n; n--, e += 48) {
+            int j = 0;
+            while (j < 25 && R8(name + j) && R8(e + 14 + j) == R8(name + j))
+                j++;
+            if (R8(name + j) || R8(e + 14 + j))
+                continue;
+            int side = 0;
+            u32 at = stored_picture(*(volatile u16 *)(e + 12), &side);
+            return side == 36 ? at : 0;
+        }
+    }
+    return 0;
+}
+
+/* rows 2..33 of a 36-pixel picture (0: none) on ground, from 4 pixels left of it up to the name: the stock leaves
+ * parts of a name there that it once drew at its own place */
+NEAR static void thumb(u16 *p, const volatile u16 *src, u16 ground)
+{
+    for (int j = 2; j < 34; j++, p += 800)
+        for (int i = -4; i < 40; i++) {
+            u16 v = src && (u32)i < 36 ? src[36 * j + i] : 0;
+            p[i] = v ? v : ground;
+        }
+}
+
+/* each shown model's picture at the left of its card; looked up when the row's name changes */
+FAR static void model_pictures(u16 *fb)
+{
+    for (int i = 0; i < 8; i++) {
+        u16 e, ground = model_ground(2, i, &e);
+        u32 s = R32(MODELS + 0x30 * i), hash = 5381;
+        if (!ground || s - 0x28000000 >= 0x2000000)
+            continue;
+        for (int j = 0; j < 26 && R8(s + j); j++)
+            hash = hash * 33 + R8(s + j);
+        if (named[i] != hash) {
+            named[i] = hash;
+            pictured[i] = picture_of_name(s);
+        }
+        thumb(fb + (24 + 39 * i) * 800 + 484, (const volatile u16 *)pictured[i], ground);
+    }
+}
+
+/* the model names right of their pictures: each while it is where the stock has it */
+FAR static void place_names(void)
+{
+    for (int i = 0; i < 8; i++) {
+        u32 w = MODELS + 0x30 * i;
+        if (R32(w + 8) == NAME_STOCK && R32(w + 0xc) == 25u + 39 * i) {
+            ((void (*)(void))0x2808ee39)();
+            set(w, TEXT, NAME_X, 25 + 39 * i);
+            ((void (*)(void))0x2808ee45)();
+        }
+    }
+}
+
+/* the model list's paint, then its cards and pictures */
 FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
 {
+    place_names();                              /* before the stock draws them */
     u32 result = ((u32 (*)(u32, u32, u32, u32))R32(VA + 80))(frame, b, c, d);
     if (frame != FB0 && frame != FB0 + FB_SIZE)
         return result;
@@ -778,6 +869,7 @@ FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
             if (hole || p[18 * 800 + 3] != col || p[18 * 800] != e || p[2 * 800 + w / 2] != col)
                 rounded((u16 *)frame, x, y, w, 36, col, e, side == 1 && col);
         }
+    model_pictures((u16 *)frame);
     return result;
 }
 
@@ -1119,9 +1211,6 @@ static void gone(u16 *fb, int n, int i)
             dial(fb, DIAL_X(i), DIAL_Y, (int)(seen[m][i][0] >> 16), (u16)seen[m][i][0], 0, DIAL_ROWS - 1, 1);
 }
 
-#define ICONS 0x29a00000u               /* the block picture store in RAM (m4/focus_emmc.s): "HXPI", +4 u16 size, +6 u16
-                                         * preset ids, +12 u16 pictures, +14 u16 sectors a picture, +144 u16 picture[id],
-                                         * +1912 the NAM block's id; the pictures from 5120 on */
 #define SEL_BLOCK ((u32 (*)(u32 *))0x281043e9)
 #define PRESET_OBJ ((u32 (*)(void))0x28114a1d)
 #define BLOCK_DESC ((int (*)(u32, u32, void *))0x28148ccd)
@@ -1133,8 +1222,7 @@ static u32 thumbed[2] __attribute__((section(".data"))) = { 0, 0 };     /* the p
 /* the selected block's picture (its address and side), or 0 */
 static u32 picture_of_selected(int *side)
 {
-    int s = *(volatile u16 *)(ICONS + 4);
-    if (R32(ICONS) != 0x49505848u || s < 1 || s > 38 || R8(TITLE_PICTURES + 0x1d) != 1)
+    if (R32(ICONS) != 0x49505848u || R8(TITLE_PICTURES + 0x1d) != 1)
         return 0;
     u32 spare, d[13];
     for (int k = 0; k < 13; k++)
@@ -1142,14 +1230,7 @@ static u32 picture_of_selected(int *side)
     u32 id = SEL_BLOCK(&spare);
     if (BLOCK_DESC(PRESET_OBJ(), id, d) < 0)
         return 0;
-    u32 pid = d[0] >> 8 | (u32)((u8 *)d)[4] << 24;
-    if (pid >= *(volatile u16 *)(ICONS + 6) || pid == *(volatile u16 *)(ICONS + 1912))
-        return 0;
-    u32 p = *(volatile u16 *)(ICONS + 144 + 2 * pid);
-    if (p >= *(volatile u16 *)(ICONS + 12))
-        return 0;
-    *side = s;
-    return ICONS + 5120 + p * *(volatile u16 *)(ICONS + 14) * 512;
+    return stored_picture(d[0] >> 8 | (u32)((u8 *)d)[4] << 24, side);
 }
 
 /* another screen or none: black what is still our picture (what the stock drew over it stays), and on the home view's
