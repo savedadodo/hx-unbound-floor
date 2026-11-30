@@ -75,7 +75,7 @@ def main(path):
     f.mu.mem_write(live.SETTINGS_SLOT - 4, struct.pack("<4I", 0, live.SETTINGS_PAINT, 0x280C4131, live.SETTINGS_VIEW))
     f.mu.mem_write(live.GS_SLOT, struct.pack("<I", live.GS_STOCK))
     f.mu.mem_write(live.MODELS_SLOT - 4, struct.pack("<4I", 0, live.MODELS_PAINT, 0x280CBA0D, live.MODELS_VIEW))
-    watched = [(node + 8, 4), (live.PRESETS_SLOT, 4), (live.SETTINGS_SLOT, 4), (live.MODELS_SLOT, 4), (live.GS_SLOT, 4), (live.PL_SLOT, 4)] + [(at, 8) for at, _ in lp.HOOKS.values()] + [(live.PRESENT_LITERAL, 4), (live.PROBE_AT, 4),
+    watched = [(node + 8, 4), (live.PRESETS_SLOT, 4), (live.SETTINGS_SLOT, 4), (live.MODELS_SLOT, 4), (live.GS_SLOT, 4), (live.PL_SLOT, 4), (live.ML_SLOT, 4)] + [(at, 8) for at, _ in lp.HOOKS.values()] + [(live.PRESENT_LITERAL, 4), (live.PROBE_AT, 4),
                                                           (live.WIPE_AT, 4), (live.WIPE_WORD, 4), (live.PICTURE_AT, 4)]
     entry = [(live.SLOT_AT, 2)] + [(table + live.LABEL * lp.GRID_ID, live.LABEL) for table in live.LABEL_TABLES]
     watched += entry + [(live.TEXT_LITERAL, 4)]         # the Grid switch on Preferences, and its words
@@ -119,7 +119,7 @@ def main(path):
     assert f.word(lp.VA + 24) == struct.unpack("<I", before[watched.index((live.PRESENT_LITERAL, 4))])[0], "the old present was not kept"
     assert f.word(live.PROBE_AT) == live.PROBE_NEW
     order = [a for a, _ in p.patched]
-    assert order[-12:] == [live.PRESENT_LITERAL, node + 8, live.MODELS_SLOT, live.PRESETS_SLOT, live.SETTINGS_SLOT, live.GS_SLOT, live.PL_SLOT, live.TEXT_LITERAL, live.PICTURE_AT, live.WIPE_WORD, live.WIPE_AT, live.FILL_AT], \
+    assert order[-13:] == [live.PRESENT_LITERAL, node + 8, live.MODELS_SLOT, live.PRESETS_SLOT, live.SETTINGS_SLOT, live.GS_SLOT, live.PL_SLOT, live.ML_SLOT, live.TEXT_LITERAL, live.PICTURE_AT, live.WIPE_WORD, live.WIPE_AT, live.FILL_AT], \
         "the present and the handler go after the setters"
     assert f.word(node + 8) == (lp.VA + lp.HANDLER_AT) | 1 and f.word(lp.VA + lp.OLD_HANDLER_AT) == live.HANDLER_STOCK
     assert f.word(lp.VA + lp.LIFTED_AT) == 1
@@ -131,13 +131,14 @@ def main(path):
     assert f.word(live.GS_SLOT) == (lp.VA + lp.GS_AT) | 1 and f.word(lp.VA + lp.OLD_GS_AT) == live.GS_STOCK
     assert f.word(lp.VA + lp.OLD_MODELS_AT) == live.MODELS_PAINT
     assert f.word(live.PL_SLOT) == (lp.VA + lp.PL_AT) | 1 and f.word(lp.VA + lp.OLD_PL_AT) == live.PL_STOCK
+    assert f.word(live.ML_SLOT) == (lp.VA + lp.ML_AT) | 1 and f.word(lp.VA + lp.OLD_ML_AT) == live.ML_STOCK
     assert pk.read(live.WIPE_AT, 4) == live.WIPE_NEW and f.word(live.WIPE_WORD) == 248 * 1600
     assert [pk.read(*w) for w in entry] == [struct.pack("<H", 118)] + [live.GRID_LABEL] * 2
     assert live.GRID_LABEL.startswith(b"Model List") and len(live.GRID_LABEL) == 27
     # what the settings page asks for the switch, through the hooks as written: words (never the stock's endless call),
     # the meter's own entries and a stock one as before
     value, out = 0x28700200, 0x28700300
-    for sid, number, want in ((118, 1, b"List"), (118, 0, b"Grid"), (74, 1, b"Off"), (136, 0, b"Off")):
+    for sid, number, want in ((118, 1, b"Grid"), (118, 0, b"List"), (74, 1, b"Off"), (136, 0, b"Off")):
         f.mu.mem_write(value, struct.pack("<II", 2, number))
         f.mu.mem_write(out, bytes(32))
         f.mu.ctl_flush_tb()
@@ -147,7 +148,7 @@ def main(path):
     f.mu.mem_write(out, bytes([7]) * 8)
     f.mu.ctl_flush_tb()
     f.call(live.TEXT_FN, 118, value, out, 3)
-    assert bytes(f.mu.mem_read(out, 4)) == b"Gr" + bytes([0, 7]), "the words ran past their room"
+    assert bytes(f.mu.mem_read(out, 4)) == b"Li" + bytes([0, 7]), "the words ran past their room"
     md = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB | capstone.CS_MODE_MCLASS)
     ins = next(md.disasm(pk.read(live.WIPE_AT, 4), live.WIPE_AT))
     assert (ins.mnemonic, ins.op_str) == ("ldr.w", "r2, [pc, #-0x38]"), ins

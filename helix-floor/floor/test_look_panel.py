@@ -53,7 +53,7 @@ class Floor:
             mu.mem_write(dst, bytes(seg))
         for a in STUBS:
             mu.mem_write(a, bytes.fromhex("00207047"))          # movs r0, #0; bx lr
-        mu.mem_write(0x284E80AC + 40 * lp.GRID_ID + 0xC, struct.pack("<I", 1))      # the Grid switch: List
+        mu.mem_write(0x284E80AC + 40 * lp.GRID_ID + 0xC, bytes(4))                  # the view switch: List
         mu.mem_write(lp.VA, CODE)
         mu.mem_write(lp.FAR_VA, FAR)
         mu.mem_write(lp.VA + 24, struct.pack("<I", OLD | 1))
@@ -855,7 +855,7 @@ def model_grid(segs, shot=None):
         mu.mem_write(cat_icons + 0x24 * i + 0xC, struct.pack("<2i", 25, 25 + 39 * i))
         mu.mem_write(cat_icons + 0x24 * i + 0x20, bytes(4))
     mu.mem_write(lp.VA + lp.OLD_MODELS_AT, struct.pack("<I", OLD | 1))
-    mu.mem_write(lp.GRID_VALUE, bytes(4))
+    mu.mem_write(lp.GRID_VALUE, struct.pack("<I", 1))
     px = lambda x, y: struct.unpack("<H", mu.mem_read(FB0 + 2 * (y * 800 + x), 2))[0]
     xy = lambda w, o: struct.unpack("<2i", mu.mem_read(w + o, 8))
 
@@ -865,24 +865,31 @@ def model_grid(segs, shot=None):
 
     mu.mem_write(FB0, bytes(768000))
     paint()
-    assert xy(models + 0x30 * 3, 8) == (524, 181) and xy(cats + 0x30 * 3, 8) == (40, 162)
-    assert xy(types + 0x30, 8) == (516, 12) and xy(cat_icons + 0x24 * 7, 0xC) == (18, 302)
+    assert xy(models + 0x30 * 3, 8) == (524, 181) and xy(cats + 0x30 * 3, 8) == (40, 156)
+    assert xy(types + 0x30, 8) == (516, 12) and xy(cat_icons + 0x24 * 7, 0xC) == (18, 288)
     assert (px(360, 2), px(700, 53)) == (bar, bar), "the bar"
     white = 0x7FFF
     assert any(px(x, y) == white for y in range(14, 42) for x in range(44, 240)), "no title"
     assert (px(404 + 20, 13), px(502 + 20, 13)) == (rail, bar), "the chosen type's pill alone"
-    assert (px(20, 163), px(4, 176)) == (tint, full), "the category's pill in the rail"
-    cell = lambda i: (176 + 156 * (i >> 1), 58 + 144 * (i & 1))
+    assert (px(20, 157), px(4, 170)) == (tint, full), "the category's pill in the rail"
+    cell = lambda i: (176 + 156 * (i >> 1), 58 + 138 * (i & 1))
     for i in range(7):
         x, y = cell(i)
         ground = tint if i == 2 else card
         assert (px(x + 20, y + 4), px(x, y + 60)) == (ground, full if i == 2 else card), ("card", i)
-        assert any(px(x + k, y + j) == white for j in range(84, 138) for k in range(4, 148)), ("no name", i)
+        assert any(px(x + k, y + j) == white for j in range(80, 132) for k in range(4, 148)), ("no name", i)
         assert not any(px(x + k, y + j) == 0 for j in range(12, 130, 7) for k in range(4, 148)), ("a black pixel", i)
     x, y = cell(2)
-    assert (px(x + 40 + 36, y + 8 + 36), px(x + 40 + 4, y + 8 + 4)) == (0x7C00, tint), "the picture, twice as large"
+    assert (px(x + 40 + 36, y + 5 + 36), px(x + 40 + 4, y + 5 + 4)) == (0x7C00, tint), "the picture, twice as large"
     x, y = cell(7)
     assert px(x + 20, y + 20) == 0, "a card for a hidden row"
+    mu.mem_write(FB0 + 2 * (343 * 800), struct.pack("<H", 0x1234) * 800)    # the panel's top line under the grid
+    mu.mem_write(0x28700800 + 32 * 1, b"Red Squeeze" + bytes(5))
+    paint()
+    assert all(px(x, 343) == 0x1234 for x in range(0, 800, 7)), "the grid painted over the panel's top line"
+    mu.mem_write(0x28700800 + 32 * 1, b"Dyna Comp (new)" + bytes(1))
+    mu.mem_write(FB0 + 2 * (343 * 800), bytes(1600))
+    paint()
     mu.mem_write(FB0 + 2 * (25 * 800 + 600), struct.pack("<H", white) * 4)  # a name the stock left on the bar
     paint()
     assert px(601, 25) == bar, "a leftover on the bar"
@@ -904,7 +911,7 @@ def model_grid(segs, shot=None):
     mu.mem_write(0x28700800 + 32 * 0, b"Noise Gate" + bytes(6))      # the list scrolls
     paint()
     assert bytes(mu.mem_read(FB0, 768000)) != once
-    mu.mem_write(lp.GRID_VALUE, struct.pack("<I", 1))
+    mu.mem_write(lp.GRID_VALUE, bytes(4))
     paint()
     assert xy(models + 0x30 * 3, 8) == (524, 142) and xy(cats + 0x30 * 3, 8) == (50, 142)
     assert xy(types + 0x30, 8) == (265, 64) and xy(cat_icons + 0x24 * 7, 0xC) == (25, 298)
@@ -983,6 +990,57 @@ def global_eq(segs, shot=None):
     mu.mem_write(FB0, bytes(768000))
     assert not any(run()), "drawn off Global EQ"
     print("global EQ: the curve follows the values, redrawn in parts, only on its screen")
+
+
+def list_dials(segs):
+    """The model list shown: the knobs lifted and drawn as dials in their colour, the top line over them, the title's
+    place black; hidden: all as the stock has it."""
+    f = Floor(segs, True)
+    mu = f.mu
+    models, line = 0x28175358, 0x281B8914
+    mu.mem_write(HOME_VIEW, bytes(4))
+    mu.mem_write(lp.VA + lp.LIFTED_AT, bytes(4))
+    f.call(LAYOUT)
+    f.call(lp.HOOKS["rect"][0], line, 0, 350)                   # the top line, as the stock places it
+    value, slider = VALUES + 0xC, SLIDERS + 4
+    stock = (f.word(value), f.word(slider), f.word(line + 8))
+    assert stock == (398, 425, 350), stock
+    mu.mem_write(lp.VA + lp.OLD_ML_AT, struct.pack("<I", OLD | 1))
+
+    def event(shown):
+        mu.ctl_flush_tb()
+        assert f.call(lp.VA + lp.ML_AT, 0, shown, 0x28188EB8, count=20_000_000) == 0x77
+
+    for turn in range(2):
+        event(1)
+        assert (f.word(value), f.word(slider), f.word(line + 8)) == (411, 369, 336), "not lifted"
+        f.call(LAYOUT)                                          # the stock lays the panel out again meanwhile
+        assert (f.word(value), f.word(slider)) == (411, 369)
+        mu.mem_write(models, struct.pack("<I", 1))
+        yellow = 0xEAD82F
+        for i in range(6):
+            s = SLIDERS + 0x5C * i
+            mu.mem_write(s + 0x1C, struct.pack("<I", yellow))
+            mu.mem_write(s + 0x30, struct.pack("<f", 0.7))
+            mu.mem_write(s + 0x3D, bytes([i < 5]))
+        mu.mem_write(SCREEN0, bytes(1))
+        mu.mem_write(FB0, bytes(768000))
+        for x, y in ((10, 362), (130, 370), (740, 360), (734, 400)):         # the title and the meter
+            mu.mem_write(FB0 + 2 * (y * 800 + x), struct.pack("<H", 0x7FFF))
+        mu.mem_write(FB0 + 2 * (343 * 800 + 300), struct.pack("<H", 0x7FFF))      # the line, and a name
+        mu.mem_write(FB0 + 2 * (460 * 800 + 60), struct.pack("<H", 0x7FFF))
+        mu.mem_write(lp.VA + 28, bytes(4))
+        mu.ctl_flush_tb()
+        assert f.call(lp.VA + lp.PRESENT_AT, FB0, count=40_000_000) == 0x77
+        frame = struct.unpack("<384000H", mu.mem_read(FB0, 768000))
+        dial = ((yellow >> 19 & 31) << 10 | (yellow >> 11 & 31) << 5 | (yellow >> 3 & 31)) ^ 1
+        assert sum(p == dial for p in frame) > 500, "no dials in the knobs' colour"
+        assert not any(frame[y * 800 + x] == 0x7FFF for x, y in ((10, 362), (130, 370), (740, 360), (734, 400)))
+        assert frame[343 * 800 + 300] == 0x7FFF and frame[460 * 800 + 60] == 0x7FFF
+        event(0)
+        mu.mem_write(models, bytes(4))
+        assert (f.word(value), f.word(slider), f.word(line + 8)) == stock, f"turn {turn}: not as the stock again"
+    print("model list knobs: lifted and drawn as dials while shown, stock after")
 
 
 def screens(segs):
@@ -1224,5 +1282,6 @@ if __name__ == "__main__":
     list_pictures(segs)
     model_grid(segs, os.environ.get("GRID_SHOT"))
     global_eq(segs, os.environ.get("GEQ_SHOT"))
+    list_dials(segs)
     dials(segs, sys.argv[2] if len(sys.argv) > 2 else None)
     print("OK")

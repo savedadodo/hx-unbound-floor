@@ -41,6 +41,9 @@
  * (from the knob panel's page marker) beside the knobs' title. lp_gs places the widgets as the view shows and puts them
  * back as it hides; lp_settings stands in the view's layer node for its paint.
  *
+ * Model list: its knobs are dials too (lp_ml, in that view's show / hide handler pointer, ML_ON), under the top line
+ * moved up to the list's end; the panel's title is left out there.
+ *
  * Model list: the chosen category (its name widget in the bold style) gets a pill in its colour, the chosen type a plain
  * pill, every model a card, the chosen one in the category's colour (lp_models, in that view's layer node). The knob
  * panel's title, moved back to its stock place as the list opens, clears from its old place down over the lowest rows
@@ -107,10 +110,12 @@ typedef unsigned int u32;
 #define LIFTED R32(VA + 48)
 #define GS_ON R32(VA + 92)
 #define PL_ON R32(VA + 104)
+#define ML_ON R32(VA + 124)             /* 1 while the model list is shown: its knobs are dials, under a line at ML_TOP */
+#define ML_TOP 336
 #define GRID_ID 118                     /* a spare Global Setting, a number 0..1 (default 1), shown on Preferences by the
-                                         * loader as "Model List / View": List (1) or Grid (0). The settings' store: 40
+                                         * loader as "Model List / View": Grid (1, the default) or List (0). The settings' store: 40
                                          * bytes an id, +0xc its value */
-#define GRID (R32(0x284e80acu + 40 * GRID_ID + 0xc) == 0)       /* the model list as a grid of pictures */
+#define GRID (R32(0x284e80acu + 40 * GRID_ID + 0xc) != 0)       /* the model list as a grid of pictures */
 #define PL_TITLE_LIFT 354               /* the title row from y 359 into the preset list's header */
 #define SETTINGS_NODE 0x281753b8u       /* Global Settings' layer node: +0 bit 0 shown */
 #define C5(r, g, b) ((r) << 10 | (g) << 5 | (b))
@@ -137,7 +142,7 @@ __attribute__((naked, section(".text.entry"))) void entry(void)
 {
     __asm__("b.w hook_text\n b.w hook_image\n b.w hook_rect\n b.w hook_size\n b.w hook_slider\n b.w lp_present\n"
             " .word 0\n .word 0\n .word 0\n .word 0\n b.w lp_handler\n .word 0\n .word 1\n b.w hook_fill\n b.w lp_picture\n b.w lp_presets\n .word 0\n b.w lp_settings\n .word 0\n b.w lp_models\n .word 0\n b.w lp_gs\n .word 0\n .word 0\n"
-            " b.w lp_pl\n .word 0\n .word 0\n b.w lp_text\n .word 0\n");
+            " b.w lp_pl\n .word 0\n .word 0\n b.w lp_text\n .word 0\n b.w lp_ml\n .word 0\n .word 0\n");
 }
 
 /* the home view's rows 90, 162, 234, 306 (72 apart) -> 88, 149, 211, 272. The first stays at 88 or lower: the header
@@ -188,13 +193,20 @@ __attribute__((used)) static int move_y(u32 w, int y, int kind)
         y = TITLE_STOCK;
     if (title && y >= 0 && y < 100)             /* or a header title row's */
         y += PL_TITLE_LIFT;
-    if (kind == RECT && w - TOP_RECTS < 2 * 0x1c && y == TOP_STOCK - TOP_LIFT)  /* likewise the top line's */
-        y = TOP_STOCK;
+    if (kind == RECT && w - TOP_RECTS < 2 * 0x1c && (y == TOP_STOCK - TOP_LIFT || y == ML_TOP))  /* likewise the */
+        y = TOP_STOCK;                                                                           /* top line's */
     if (y < 340 || y > 440) {
         note(w, 0, -1);
         return y;
     }
     note(w, y, kind);
+    if (ML_ON) {                /* the model list: the knobs lifted for their dials, the top line over them */
+        if (kind == SLIDER && w - SLIDERS < 6 * 0x5c && y == 425)
+            return SLIDER_Y;
+        if (w - VALUES < 6 * 0x30 && y == 398)
+            return VALUE_Y;
+        return kind == RECT && w - TOP_RECTS < 2 * 0x1c && y == TOP_STOCK ? ML_TOP : y;
+    }
     if (title && PL_ON)
         return y - PL_TITLE_LIFT;
     if (!LIFTED)
@@ -338,6 +350,21 @@ FAR __attribute__((used)) static u32 lp_gs(u32 event, u32 shown, u32 view)
     return result;
 }
 
+/* in place of the model list's show / hide handler, which it calls: the panel's knobs lifted while it is shown */
+FAR __attribute__((used)) static u32 lp_ml(u32 event, u32 shown, u32 view)
+{
+    if (!event && !shown && ML_ON) {
+        ML_ON = 0;
+        replace();
+    }
+    u32 result = ((u32 (*)(u32, u32, u32))R32(VA + 120))(event, shown, view);
+    if (!event && shown) {
+        ML_ON = 1;
+        replace();
+    }
+    return result;
+}
+
 #define ACCENT 0xb072e0u                /* Unbound's purple */
 #define SEPARATOR 0x262932u
 
@@ -458,12 +485,12 @@ FAR static int cell(int side, int i, int *x, int *y, int *w, int *h)
         *w = side == 0 ? 240 : side == 1 ? 208 : 324;
         *h = 36;
     } else if (side == 0) {
-        *x = 4, *y = 55 + 35 * i, *w = 166, *h = 34;
+        *x = 4, *y = 55 + 33 * i, *w = 166, *h = 32;
     } else if (side == 1) {
         *x = 404 + 98 * i, *y = 11, *w = 94, *h = 32;
         return i < 4;
     } else {
-        *x = 176 + 156 * (i >> 1), *y = 58 + 144 * (i & 1), *w = 152, *h = 140;
+        *x = 176 + 156 * (i >> 1), *y = 58 + 138 * (i & 1), *w = 152, *h = 134;
     }
     return 1;
 }
@@ -1059,7 +1086,7 @@ FAR static void card_name(u16 *fb, u32 s, int x, int y, u16 ground)
     while (n < 25 && R8(s + n))
         n++;
     if (fits(s, n, 144, &width) == n) {
-        line_of(fb, s, n, x + 76 - width / 2, y + 108, ground);
+        line_of(fb, s, n, x + 76 - width / 2, y + 102, ground);
         return;
     }
     int most = fits(s, n, 144, &width);
@@ -1068,9 +1095,9 @@ FAR static void card_name(u16 *fb, u32 s, int x, int y, u16 ground)
             cut = k;
     int first = cut ? cut : most, from = cut ? cut + 1 : most;
     fits(s, first, 144, &width);
-    line_of(fb, s, first, x + 76 - width / 2, y + 94, ground);
+    line_of(fb, s, first, x + 76 - width / 2, y + 89, ground);
     int second = fits(s + from, n - from, 144, &width);
-    line_of(fb, s + from, second, x + 76 - width / 2, y + 122, ground);
+    line_of(fb, s + from, second, x + 76 - width / 2, y + 115, ground);
 }
 
 /* row i's name, hashed, and its picture, looked up when the name changes; 0: no name */
@@ -1125,7 +1152,7 @@ FAR static void model_grid(u16 *fb, int n)
         if (!s)
             continue;
         if (pictured[i])
-            enlarge(fb + (y + 8) * 800 + x + 40, (const volatile u16 *)pictured[i], ground);
+            enlarge(fb + (y + 5) * 800 + x + 40, (const volatile u16 *)pictured[i], ground);
         card_name(fb, s, x, y, ground);
     }
 }
@@ -1174,7 +1201,7 @@ FAR static void place_models(void)
             if (grid && k == 0)
                 y = 100 + 27 * i;                   /* out of the bar, under cards */
             if (grid && (k == 1 || k == 3))
-                y = 57 + 35 * i;           /* the stock draws no further than row 335 there */
+                y = 57 + 33 * i;
             if (grid && k == 2 && i < 4)
                 x = 418 + 98 * i, y = 12;
             if (R32(w) && ((int)R32(w + X_AT[kind]) != x || (int)R32(w + X_AT[kind] + 4) != y)) { /* built, elsewhere */
@@ -1188,10 +1215,14 @@ FAR static void place_models(void)
     ((void (*)(void))0x2808ee45)();
 }
 
+FAR static void wipes_nothing(u32 w);
+
 /* the model list's paint, its widgets placed first, then its cards and pictures (or the title bar and the grid) */
 FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
 {
     place_models();
+    wipes_nothing(MODEL_ARROWS + 0x24);         /* the lower scroll arrows, which would lie on the panel's top line */
+    wipes_nothing(MODEL_ARROWS + 5 * 0x24);
     u32 result = ((u32 (*)(u32, u32, u32, u32))R32(VA + 80))(frame, b, c, d);
     if (frame != FB0 && frame != FB0 + FB_SIZE)
         return result;
@@ -1218,24 +1249,28 @@ FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
     if (grid) {
         grid_bar(fb);
         model_grid(fb, frame != FB0);
-        plain(fb + 54 * 800, 800, 2, 0);        /* and the ends of the stock's lines above and below the cards */
-        plain(fb + 344 * 800 + 172, 628, 6, 0);
+        plain(fb + 54 * 800, 800, 2, 0);        /* and the ends of the stock's lines above the cards */
     }
     else
         model_pictures(fb);
     return result;
 }
 
+/* a picture drawn as hidden still erases its place: shrink that to the frame's corner pixel */
+FAR static void wipes_nothing(u32 w)
+{
+    u32 s = R32(w + 0x20);
+    if (w < s && s <= w + 0x400)
+        for (int i = 0; i < 8; i++)
+            R32(s + 4 * i) = (i & 3) < 2 ? 1 : (i & 3) == 2 ? 0 : 479;
+}
+
 /* the preset list's paint, then its cards */
 FAR __attribute__((used)) static u32 lp_presets(u32 frame, u32 b, u32 c, u32 d)
 {
     /* the pictures not drawn still erase their places, over rail and cards: shrink that to the frame's corner pixel */
-    for (u32 w = PL_ICONS; w <= PL_ARROW; w += w == PL_ICONS + 7 * 0x24 ? PL_ARROW - w : 0x24) {
-        u32 s = R32(w + 0x20);
-        if (w < s && s <= w + 0x400)
-            for (int i = 0; i < 8; i++)
-                R32(s + 4 * i) = (i & 3) < 2 ? 1 : (i & 3) == 2 ? 0 : 479;
-    }
+    for (u32 w = PL_ICONS; w <= PL_ARROW; w += w == PL_ICONS + 7 * 0x24 ? PL_ARROW - w : 0x24)
+        wipes_nothing(w);
     u32 result = ((u32 (*)(u32, u32, u32, u32))R32(VA + 64))(frame, b, c, d);
     if (frame != FB0 && frame != FB0 + FB_SIZE)
         return result;
@@ -1375,7 +1410,8 @@ static void bridge(u16 *fb)
 __attribute__((used)) static void lp_picture(u32 canvas, u32 clip, u32 w)
 {
     /* as a grid the model list's arrows and type pictures have no place */
-    if (w - PL_ICONS < 8 * 0x24 || w == PL_ARROW || w == GEQ_RACK ||
+    if (w - PL_ICONS < 8 * 0x24 || w == PL_ARROW || w == GEQ_RACK || w == MODEL_ARROWS + 0x24 ||
+        w == MODEL_ARROWS + 5 * 0x24 ||
         (GRID && (w - MODEL_ARROWS < 6 * 0x24 || w - TYPE_ICONS < 8 * 0x24))) {
         u8 shown = R8(w + 0x1d);
         R8(w + 0x1d) = 0;
@@ -1427,14 +1463,8 @@ static int sine(int a)
 /* the value 0..255 as the pointer's place, 0..192 of 256 a turn */
 static int place(int value) { return (value * 192 + 127) / 255; }
 
-/* the dial's quarter at (qx, qy) from the centre: only qx <= qy is stored, the rest mirrors it about the diagonal */
-static u16 quarter(int qx, int qy)
-{
-    if (qx <= qy)
-        return dial_q[qy * (qy + 1) / 2 + qx];
-    u16 q = dial_q[qx * (qx + 1) / 2 + qy];
-    return (u16)((q & 0x80ff) | (64 - (q >> 8 & 127)) << 8);
-}
+/* the dial's quarter at (qx, qy) from the centre */
+static u16 quarter(int qx, int qy) { return dial_q[qy * (DIAL / 2) + qx]; }
 
 /* rows first..last of one dial into the frame at (x, y): value 0..255 along the 270 degrees from bottom left clockwise.
  * erase: black instead, only where the frame still holds this dial's pixel (what the stock drew since stays) */
@@ -1459,7 +1489,7 @@ static void dial(u16 *fb, int x, int y, int value, u16 colour, int first, int la
                     c = blend(0, end && ang <= end ? colour : DIAL_TRACK, ring);   /* nothing lit at zero */
             } else if (disc) {
                 c = blend(0, q & 0x8000 ? DIAL_RIM : dial_face[j][i & 1], disc);
-                int px = 2 * i + 1 - DIAL;
+                int wide = ((2 * qx + 1) * DIAL_ASPECT + 128) >> 8, px = right ? wide : -wide;
                 int t = (px * sx + py * sy) >> 14;      /* along the pointer, half pixels */
                 t = t < 2 * DIAL_FROM ? 2 * DIAL_FROM : t > 2 * DIAL_LEN ? 2 * DIAL_LEN : t;
                 int ex = px - (t * sx >> 14), ey = py - (t * sy >> 14);
@@ -1503,8 +1533,8 @@ static u32 probe(const u16 *fb, int i)
 {
     const u16 *p = fb + DIAL_Y * 800 + DIAL_X(i);
     int mid = DIAL / 2 * 800;
-    u32 h = p[mid + 2];
-    h = h * 31 + p[mid + DIAL - 3];
+    u32 h = p[mid + 4];
+    h = h * 31 + p[mid + DIAL - 5];
     h = h * 31 + p[2 * 800 + DIAL / 2];
     h = h * 31 + p[mid + 12];
     return h * 31 + p[mid + 800 + DIAL - 13];
@@ -1637,6 +1667,21 @@ static void thumbnail(u16 *fb, int n)
     thumbed[n] = from;
 }
 
+/* the model list has no room for the panel's title over its dials (the chosen model is marked in the list): what the
+ * stock draws in the dials' rows, between the dials and where there is none, black */
+NEAR static void untitle(u16 *fb)
+{
+    for (int i = -1; i < 6; i++) {
+        int from = i < 0 ? 0 : DIAL_X(i) + (R8(SLIDERS + 0x5c * i + 0x3d) == 1 ? DIAL : 0);
+        int to = i < 5 ? DIAL_X(i + 1) : 800;
+        volatile u16 *p = fb + DIAL_Y * 800;
+        for (int j = 0; j < DIAL_ROWS; j++, p += 800)
+            for (int k = from; k < to; k++)
+                if (p[k])
+                    p[k] = 0;
+    }
+}
+
 __attribute__((used)) static void draw(u32 frame)
 {
     int n = frame == FB0 ? 0 : frame == FB0 + FB_SIZE ? 1 : -1;
@@ -1652,7 +1697,8 @@ __attribute__((used)) static void draw(u32 frame)
     /* Bypass and Controller Assign are the home view under another title, the knob panel raised: dials there too */
     if (R32(HOME_VIEW) == 1 && (R8(TITLES[3] + 0x2a) == 1 || R8(TITLES[4] + 0x2a) == 1))
         settings = 1;                   /* drawn as on the settings: no title picture, purple dials */
-    if (!settings && (!(R8(SCREEN0) & 1) || R32(HOME_VIEW) != 1 || R8(STATE60))) {
+    int list = R32(MODELS_NODE) & ML_ON;
+    if (!settings && !list && (!(R8(SCREEN0) & 1) || R32(HOME_VIEW) != 1 || R8(STATE60))) {
         for (int i = 0; i < 6; i++)             /* a menu leaves parts of the panel unpainted */
             if (DRAWN >> (8 * n + i) & 1)
                 gone((u16 *)frame, n, i);
@@ -1663,10 +1709,12 @@ __attribute__((used)) static void draw(u32 frame)
     u32 start = TICK();
     u32 had = DRAWN >> (8 * n) & 63, now = 0;
     u16 *fb = (u16 *)frame;
-    if (settings)
+    if (settings || list)
         unthumb(fb, n);
     else
         thumbnail(fb, n);
+    if (list)
+        untitle(fb);
     for (int i = 0; i < 6; i++) {
         u32 s = SLIDERS + 0x5c * i;
         u32 *c = seen[n][i];                    /* what we drew, and a few of its pixels */
@@ -1716,7 +1764,7 @@ __attribute__((used)) static void draw(u32 frame)
 __attribute__((used)) static int grid_text(u32 id, const volatile u32 *value, char *out, int size)
 {
     (void)id;
-    const char *s = value[1] ? "List" : "Grid";
+    const char *s = value[1] ? "Grid" : "List";
     int k = 0;
     for (; k < size - 1 && s[k]; k++)
         out[k] = s[k];

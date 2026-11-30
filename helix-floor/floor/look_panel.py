@@ -2,7 +2,8 @@
 
   python look_panel.py        writes m4/look_panel.bin, prints its size
 
-look_dial.h (generated): one quadrant of the dial, DIAL/2 square, indexed outward from the centre: bits 0..3 the ring's
+look_dial.h (generated; the dial's table goes to SDRAM): one quadrant of the dial, DIAL/2 square, indexed outward from
+the centre, drawn narrower by ASPECT so that it is round on the screen: bits 0..3 the ring's
 coverage, 4..7 the face's, 8..15 the angle from the vertical towards the side (0..64 of 256 a turn); and a quarter sine
 (0..64 of 256 a turn, in 1/16384) for the pointer.
 """
@@ -22,6 +23,7 @@ FAR_VA = 0x29F90000             # the part in SDRAM: watched unchanged through u
 FAR_LIMIT = 0x10000
 FAR_BIN = os.path.join(HERE, "m4", "look_panel_far.bin")
 DIAL = 72
+ASPECT = 1.07                   # a screen pixel's width over its height (the dials looked stretched sideways on the unit)
 OUTER, WIDTH, FACE = 36.0, 5.0, 28.0
 FROM, LEN = 11, 25              # the pointer, from the centre
 # the face from its top to its bottom: HX Edit Unbound's domed knob, as a colour per row
@@ -35,8 +37,9 @@ SETTINGS_AT, OLD_SETTINGS_AT = 68, 72                  # Global Settings' paint 
 MODELS_AT, OLD_MODELS_AT = 76, 80                      # the model list's paint and the old one
 GS_AT, OLD_GS_AT, GS_ON_AT = 84, 88, 92                 # Global Settings' show / hide handler, the old one, shown
 PL_AT, OLD_PL_AT, PL_ON_AT = 96, 100, 104               # the preset list's likewise
-GRID_ID = 118                   # the spare Global Setting the module reads: 0, the model list as a picture grid
+GRID_ID = 118                   # the spare Global Setting the module reads: 1 (its default), the model list as a picture grid; 0, a list
 TEXT_AT, OLD_TEXT_AT = 108, 112                         # the value-text branch and the routine it goes on to
+ML_AT, OLD_ML_AT, ML_ON_AT = 116, 120, 124              # the model list's show / hide handler, the old one, shown
 GRID_VALUE = 0x284E80AC + 40 * GRID_ID + 0xC            # its value in the settings' store
 PRESENT_AT = 20                 # lp_present's branch
 HANDLER_AT, OLD_HANDLER_AT, LIFTED_AT = 40, 44, 48      # lp_handler's branch, the old handler, 1 while home is shown
@@ -66,11 +69,11 @@ def quadrant():
             ring = face = 0
             for sj in range(4):
                 for si in range(4):
-                    d = math.hypot(x + (si + 0.5) / 4, y + (sj + 0.5) / 4)
+                    d = math.hypot((x + (si + 0.5) / 4) * ASPECT, y + (sj + 0.5) / 4)
                     ring += OUTER - WIDTH <= d <= OUTER
                     face += d <= FACE
-            angle = round(math.atan2(x + 0.5, y + 0.5) / (2 * math.pi) * 256)
-            rim = FACE - 1.4 <= math.hypot(x + 0.5, y + 0.5) <= FACE + 0.5
+            angle = round(math.atan2((x + 0.5) * ASPECT, y + 0.5) / (2 * math.pi) * 256)
+            rim = FACE - 1.4 <= math.hypot((x + 0.5) * ASPECT, y + 0.5) <= FACE + 0.5
             row.append(min(15, ring) | min(15, face) << 4 | angle << 8 | rim << 15)
         rows.append(row)
     return rows
@@ -97,19 +100,8 @@ def face_rows():
     return out
 
 
-def triangle():
-    """The quarter's cells with x <= y, row after row. The rest is their mirror (the angle taken from the other axis),
-    which the module computes: checked here."""
-    q = quadrant()
-    for y in range(len(q)):
-        for x in range(y + 1, len(q)):
-            m = q[x][y]
-            assert q[y][x] == (m & 0x80FF) | (64 - (m >> 8 & 127)) << 8, (x, y, q[y][x], m)
-    return [q[y][x] for y in range(len(q)) for x in range(y + 1)]
-
-
 def header():
-    t = triangle()
+    t = [v for row in quadrant() for v in row]
     d = ", ".join(str(v) for v in sines())
     f = ", ".join("{ %d, %d }" % tuple(v) for v in face_rows())
     return (f"#define DIAL {DIAL}\n#define DIAL_LEN {LEN}\n#define DIAL_TRACK {c555(43, 46, 55)}\n"
@@ -117,7 +109,9 @@ def header():
             f"#define DIAL_INK {c555(255, 255, 255) ^ 1}\n"
             f"static const unsigned short dial_face[{DIAL}][2] = {{ {f} }};\n"
             "#define XSTR_(x) #x\n#define XSTR(x) XSTR_(x)\n"
-            f"static const unsigned short dial_q[{len(t)}] = {{ {', '.join(map(str, t))} }};\n"
+            f"#define DIAL_ASPECT {round(ASPECT * 256)}\n"
+            f"static const unsigned short dial_q[{len(t)}] __attribute__((section(\".far.q\"))) = "
+            f"{{ {', '.join(map(str, t))} }};\n"
             f"static const short dial_sin[65] = {{ {d} }};\n")
 
 

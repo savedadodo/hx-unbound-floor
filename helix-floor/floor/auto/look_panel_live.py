@@ -44,11 +44,13 @@ SETTINGS_SLOT, SETTINGS_PAINT, SETTINGS_VIEW = 0x281753BC, 0x280C40B1, 0x2818884
 GS_SLOT, GS_STOCK = 0x281753C0, 0x280C4131              # Global Settings' show / hide handler pointer
 PL_SLOT, PL_STOCK = 0x28175378, 0x280D1391              # the preset list's show / hide handler pointer
 MODELS_SLOT, MODELS_PAINT, MODELS_VIEW = 0x2817535C, 0x280CB84D, 0x28188EB8
+ML_SLOT, ML_STOCK = 0x28175360, 0x280CBA0D             # the model list's show / hide handler pointer
 PAINTS = ((MODELS_SLOT, MODELS_PAINT, MODELS_VIEW, lp.MODELS_AT, lp.OLD_MODELS_AT),
           (PRESETS_SLOT, PRESETS_PAINT, PRESETS_VIEW, lp.PRESETS_AT, lp.OLD_PRESETS_AT),
           (SETTINGS_SLOT, SETTINGS_PAINT, SETTINGS_VIEW, lp.SETTINGS_AT, lp.OLD_SETTINGS_AT),
           (GS_SLOT, GS_STOCK, None, lp.GS_AT, lp.OLD_GS_AT),
-          (PL_SLOT, PL_STOCK, None, lp.PL_AT, lp.OLD_PL_AT))
+          (PL_SLOT, PL_STOCK, None, lp.PL_AT, lp.OLD_PL_AT),
+          (ML_SLOT, ML_STOCK, None, lp.ML_AT, lp.OLD_ML_AT))
 PROBE_AT = 0x1008C484                                   # fe_pre's PROBE0 in the installed build (aee26983)
 PROBE_OLD = PROBE_NEW = 180 * 1600 + 300           # 180 lies between these closer rows too
 RELAY = 0x29F02300                                      # the repositioning stub, free SDRAM
