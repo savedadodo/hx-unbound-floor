@@ -77,7 +77,10 @@ def main(path):
     f.mu.mem_write(live.MODELS_SLOT - 4, struct.pack("<4I", 0, live.MODELS_PAINT, 0x280CBA0D, live.MODELS_VIEW))
     watched = [(node + 8, 4), (live.PRESETS_SLOT, 4), (live.SETTINGS_SLOT, 4), (live.MODELS_SLOT, 4), (live.GS_SLOT, 4), (live.PL_SLOT, 4)] + [(at, 8) for at, _ in lp.HOOKS.values()] + [(live.PRESENT_LITERAL, 4), (live.PROBE_AT, 4),
                                                           (live.WIPE_AT, 4), (live.WIPE_WORD, 4), (live.PICTURE_AT, 4)]
+    entry = [(live.SLOT_AT, 2)] + [(table + live.LABEL * lp.GRID_ID, live.LABEL) for table in live.LABEL_TABLES]
+    watched += entry + [(live.TEXT_LITERAL, 4)]         # the Grid switch on Preferences, and its words
     before = [pk.read(*w) for w in watched]
+    assert [pk.read(*w) for w in entry] == [live.NO_SETTING, bytes(27), bytes(27)], "the image's slot or labels are taken"
     code = lp.build()
     saved = os.path.join(tempfile.mkdtemp(), "positions.json")
     f.call(t.LAYOUT)                                    # the stock panel as it stands before `on`
@@ -116,7 +119,7 @@ def main(path):
     assert f.word(lp.VA + 24) == struct.unpack("<I", before[watched.index((live.PRESENT_LITERAL, 4))])[0], "the old present was not kept"
     assert f.word(live.PROBE_AT) == live.PROBE_NEW
     order = [a for a, _ in p.patched]
-    assert order[-11:] == [live.PRESENT_LITERAL, node + 8, live.MODELS_SLOT, live.PRESETS_SLOT, live.SETTINGS_SLOT, live.GS_SLOT, live.PL_SLOT, live.PICTURE_AT, live.WIPE_WORD, live.WIPE_AT, live.FILL_AT], \
+    assert order[-12:] == [live.PRESENT_LITERAL, node + 8, live.MODELS_SLOT, live.PRESETS_SLOT, live.SETTINGS_SLOT, live.GS_SLOT, live.PL_SLOT, live.TEXT_LITERAL, live.PICTURE_AT, live.WIPE_WORD, live.WIPE_AT, live.FILL_AT], \
         "the present and the handler go after the setters"
     assert f.word(node + 8) == (lp.VA + lp.HANDLER_AT) | 1 and f.word(lp.VA + lp.OLD_HANDLER_AT) == live.HANDLER_STOCK
     assert f.word(lp.VA + lp.LIFTED_AT) == 1
@@ -129,6 +132,22 @@ def main(path):
     assert f.word(lp.VA + lp.OLD_MODELS_AT) == live.MODELS_PAINT
     assert f.word(live.PL_SLOT) == (lp.VA + lp.PL_AT) | 1 and f.word(lp.VA + lp.OLD_PL_AT) == live.PL_STOCK
     assert pk.read(live.WIPE_AT, 4) == live.WIPE_NEW and f.word(live.WIPE_WORD) == 248 * 1600
+    assert [pk.read(*w) for w in entry] == [struct.pack("<H", 118)] + [live.GRID_LABEL] * 2
+    assert live.GRID_LABEL.startswith(b"Model List") and len(live.GRID_LABEL) == 27
+    # what the settings page asks for the switch, through the hooks as written: words (never the stock's endless call),
+    # the meter's own entries and a stock one as before
+    value, out = 0x28700200, 0x28700300
+    for sid, number, want in ((118, 1, b"List"), (118, 0, b"Grid"), (74, 1, b"Off"), (136, 0, b"Off")):
+        f.mu.mem_write(value, struct.pack("<II", 2, number))
+        f.mu.mem_write(out, bytes(32))
+        f.mu.ctl_flush_tb()
+        assert f.call(live.TEXT_FN, sid, value, out, 32, count=400_000) == 0, sid
+        got = bytes(f.mu.mem_read(out, 32)).split(bytes(1))[0]
+        assert got == want, (sid, number, got)
+    f.mu.mem_write(out, bytes([7]) * 8)
+    f.mu.ctl_flush_tb()
+    f.call(live.TEXT_FN, 118, value, out, 3)
+    assert bytes(f.mu.mem_read(out, 4)) == b"Gr" + bytes([0, 7]), "the words ran past their room"
     md = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB | capstone.CS_MODE_MCLASS)
     ins = next(md.disasm(pk.read(live.WIPE_AT, 4), live.WIPE_AT))
     assert (ins.mnemonic, ins.op_str) == ("ldr.w", "r2, [pc, #-0x38]"), ins
@@ -170,6 +189,14 @@ def main(path):
     except AssertionError as e:
         assert "not the stock ones" in str(e), e
     assert len(p.patched) == count
+    f.mu.mem_write(lp.HOOKS["rect"][0], bytes.fromhex(live.STOCK["rect"]))
+    f.mu.mem_write(live.SLOT_AT, struct.pack("<H", 77))     # another feature holds the slot: refused, nothing written
+    try:
+        live.switch(p, pk, "on", code, read_local, saved)
+        raise AssertionError("a taken settings slot was not refused")
+    except AssertionError as e:
+        assert "slot is taken" in str(e), e
+    assert len(p.patched) == count and pk.read(live.SLOT_AT, 2) == struct.pack("<H", 77)
     print("loader: on, off, half-on clean-up and refusals as intended; patches written by the real stub\nOK")
 
 

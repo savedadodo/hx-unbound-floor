@@ -45,7 +45,7 @@
  * pill, every model a card, the chosen one in the category's colour (lp_models, in that view's layer node). The knob
  * panel's title, moved back to its stock place as the list opens, clears from its old place down over the lowest rows
  * after they are drawn: the rectangle hook starts that clear under them. A model's picture (the block picture, found by
- * the row's name in the stock's model table) is at the left of its card, its name moved right of it. With GRID set the
+ * the row's name in the stock's model table) is at the left of its card, its name moved right of it. With the Grid setting on the
  * list is a grid instead: a title bar with the types, the categories in a rail, eight cards with each picture at twice its
  * size over the name (the stock's own name texts are moved under the cards and painted over).
  *
@@ -107,7 +107,10 @@ typedef unsigned int u32;
 #define LIFTED R32(VA + 48)
 #define GS_ON R32(VA + 92)
 #define PL_ON R32(VA + 104)
-#define GRID R32(VA + 108)              /* 1: the model list as a grid of pictures */
+#define GRID_ID 118                     /* a spare Global Setting, a number 0..1 (default 1), shown on Preferences by the
+                                         * loader as "Model List / View": List (1) or Grid (0). The settings' store: 40
+                                         * bytes an id, +0xc its value */
+#define GRID (R32(0x284e80acu + 40 * GRID_ID + 0xc) == 0)       /* the model list as a grid of pictures */
 #define PL_TITLE_LIFT 354               /* the title row from y 359 into the preset list's header */
 #define SETTINGS_NODE 0x281753b8u       /* Global Settings' layer node: +0 bit 0 shown */
 #define C5(r, g, b) ((r) << 10 | (g) << 5 | (b))
@@ -134,7 +137,7 @@ __attribute__((naked, section(".text.entry"))) void entry(void)
 {
     __asm__("b.w hook_text\n b.w hook_image\n b.w hook_rect\n b.w hook_size\n b.w hook_slider\n b.w lp_present\n"
             " .word 0\n .word 0\n .word 0\n .word 0\n b.w lp_handler\n .word 0\n .word 1\n b.w hook_fill\n b.w lp_picture\n b.w lp_presets\n .word 0\n b.w lp_settings\n .word 0\n b.w lp_models\n .word 0\n b.w lp_gs\n .word 0\n .word 0\n"
-            " b.w lp_pl\n .word 0\n .word 0\n .word 0\n");
+            " b.w lp_pl\n .word 0\n .word 0\n b.w lp_text\n .word 0\n");
 }
 
 /* the home view's rows 90, 162, 234, 306 (72 apart) -> 88, 149, 211, 272. The first stays at 88 or lower: the header
@@ -1706,6 +1709,27 @@ __attribute__((used)) static void draw(u32 frame)
     LAST_TICKS = took;
     if (took > MAX_TICKS)
         MAX_TICKS = took;
+}
+
+/* the Grid switch's value as words. The stock has none for a spare id: it calls itself until its stack overflows (the
+ * Floor froze, 2026-11-30), so the entry must be in place before the switch is */
+__attribute__((used)) static int grid_text(u32 id, const volatile u32 *value, char *out, int size)
+{
+    (void)id;
+    const char *s = value[1] ? "List" : "Grid";
+    int k = 0;
+    for (; k < size - 1 && s[k]; k++)
+        out[k] = s[k];
+    if (size > 0)
+        out[k] = 0;
+    return 0;
+}
+
+/* in place of the value-text routine's first jump (the DSP meter's hook): ours for the switch, else that one */
+__attribute__((naked, used)) void lp_text(void)
+{
+    __asm__("cmp r0, #" XSTR(GRID_ID) "\n bne 2f\n b.w grid_text\n 2: ldr.w r12, 1f\n ldr.w pc, [r12]\n .p2align 2\n"
+            " 1: .word " XSTR(VA) " + 112\n");
 }
 
 __attribute__((naked, used)) void lp_present(void)   /* r0 the finished frame */

@@ -4,7 +4,6 @@ undoes it.
   look_panel_live.py on       load the code (spare local SRAM), then hook the five widget setters and the frame present
   look_panel_live.py off      put the stock instructions and the old pointers back
   look_panel_live.py focus    shorten Focus View, if `on` came before its background was loaded
-  look_panel_live.py models grid|list    the model list's layout (open it again after)
   look_panel_live.py state    what is hooked, whether the code is as loaded, the drawing times
 
 Each setter's first 8 bytes become `ldr.w pc, [pc]; .word hook`, written with interrupts masked (floor_poke.patch_atomic).
@@ -90,6 +89,13 @@ TITLES = (0x2819737C, 0x28188778, 0x2818A3DC, 0x2818C21C + 0x1720, 0x2818C21C + 
 # categories, types, category pictures
 MODEL_WIDGETS = ((0x28189FF4, 0x30, "text", 483), (0x281897CC, 0x30, "text", 50), (0x28189C14, 0x30, "text", 265),
                  (0x28189164, 0x24, "image", 25))
+# Global Settings > Preferences, page 2: the model list's Grid switch in a slot the stock (and the DSP meter's two
+# entries) leave empty: the spare setting lp.GRID_ID's long and short labels (27 bytes an id) and the slot (382: none)
+LABEL_TABLES, LABEL = (0x28097C58, 0x28098ACC), 27
+GRID_LABEL = b"Model List\nView".ljust(LABEL, b"\0")
+# the value-text routine starts with a jump (the DSP meter's hook, `ldr.w pc`): its target is the word at TEXT_LITERAL
+TEXT_FN, TEXT_LITERAL = 0x280941C0, 0x280941C4
+SLOT_AT, NO_SETTING = 0x280C3EA0, struct.pack("<H", 382)
 KEPT = 24                                               # the module's words from here change while it runs (+24..+39)
 SEEN = 96 + 64 * 4 + 72                                 # and its tables (drawn dials, known widgets) and two words
 
@@ -214,6 +220,33 @@ def wipe_height(p, pk, read_local, on):
         p.patch_atomic(at, data)
 
 
+def text_check(p, pk):
+    """-> the value text's present target; the switch needs a build whose routine already starts with a jump."""
+    assert pk.read(TEXT_FN, 4) == LDR_PC, "the value text has no hook to go through: a build with the DSP meter is needed"
+    return word(pk, TEXT_LITERAL)
+
+
+def setting_check(p, pk):
+    ours = struct.pack("<H", lp.GRID_ID)
+    slot = pk.read(SLOT_AT, 2)
+    assert slot in (NO_SETTING, ours), f"Preferences page 2's slot is taken: {slot.hex()}"
+    for table in LABEL_TABLES:
+        label = pk.read(table + LABEL * lp.GRID_ID, LABEL)
+        assert label in (bytes(LABEL), GRID_LABEL), f"setting {lp.GRID_ID} has a label already: {label!r}"
+
+
+def setting_entry(p, pk, on):
+    """The Grid switch on Preferences, or gone again (its value stays in the unit's settings, read by nothing else)."""
+    setting_check(p, pk)
+    if not p.bulk:
+        p.enable_bulk()
+    writes = [(table + LABEL * lp.GRID_ID, GRID_LABEL if on else bytes(LABEL)) for table in LABEL_TABLES]
+    writes.append((SLOT_AT, struct.pack("<H", lp.GRID_ID) if on else NO_SETTING))
+    for at, data in writes if on else writes[::-1]:     # the slot last on, first off: never shown without its name
+        pk.screen()
+        p.write_bulk(at, data)
+
+
 def restore_titles(p, pk):
     """Each title the module made small (height 30, style 1) as the stock has it again."""
     moves = []
@@ -292,11 +325,16 @@ def switch(p, pk, mode, code, read_local, saved=None):
         assert 0x10000000 <= present < 0x10100000 and present & 1, f"unexpected present target {present:#x}"
         assert probe == PROBE_OLD, f"not the picture module expected: probe {probe:#x}"
         wipe_check(p, pk, read_local)
+        setting_check(p, pk)
+        text = text_check(p, pk)
+        assert 0x10000000 <= text < 0x10100000 and text & 1 and text != (lp.VA + lp.TEXT_AT) | 1, \
+            f"unexpected value text target {text:#x}"
         assert handler == HANDLER_STOCK, f"unexpected home view handler {handler:#x}"
         if word(pk, HOME_VIEW) != 1:
             sys.exit("show the main screen first (press Home)")
         code = bytearray(code)
         struct.pack_into("<I", code, 24, present)
+        struct.pack_into("<I", code, lp.OLD_TEXT_AT, text)
         struct.pack_into("<I", code, lp.OLD_HANDLER_AT, handler)
         for now, (at, stock, _, _, old_at) in zip(paints, PAINTS):
             assert now == stock, f"unexpected paint at {at:#x}: {now:#x}"
@@ -322,6 +360,8 @@ def switch(p, pk, mode, code, read_local, saved=None):
         for at, _, _, mine_at, _ in PAINTS:
             p.patch_atomic(at, struct.pack("<I", (lp.VA + mine_at) | 1))
         reposition(p, pk, moves)
+        p.patch_atomic(TEXT_LITERAL, struct.pack("<I", (lp.VA + lp.TEXT_AT) | 1))      # before the switch shows
+        setting_entry(p, pk, True)
         note = focus_height(p, pk, read_local, True)
         if note:
             print(note)
@@ -351,6 +391,12 @@ def switch(p, pk, mode, code, read_local, saved=None):
             p.patch_atomic(lp.HOOKS[n][0], bytes.fromhex(STOCK[n]))
     p.patch_atomic(PROBE_AT, struct.pack("<I", PROBE_OLD))
     focus_height(p, pk, read_local, False)
+    setting_entry(p, pk, False)                         # gone before its words are
+    if text_check(p, pk) == (lp.VA + lp.TEXT_AT) | 1:
+        old_text = struct.unpack("<I", read_local(p, pk, lp.VA + lp.OLD_TEXT_AT, 4))[0]
+        assert 0x10000000 <= old_text < 0x10100000 and old_text & 1, f"the saved value text is not sane: {old_text:#x}"
+        pk.screen()
+        p.patch_atomic(TEXT_LITERAL, struct.pack("<I", old_text))
     restore_titles(p, pk)
     restore_models(p, pk)
     if os.path.exists(saved or SAVED):
@@ -363,8 +409,7 @@ def switch(p, pk, mode, code, read_local, saved=None):
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
-    if mode not in ("on", "off", "state", "focus", "models") or \
-            (mode == "models" and sys.argv[2:3] not in (["grid"], ["list"])):
+    if mode not in ("on", "off", "state", "focus"):
         sys.exit(__doc__)
     floor_poke.live()                                   # fail early without the build's addresses
     code = lp.build()                                   # slow: before the USB session opens
@@ -375,12 +420,6 @@ def main():
             if mode == "focus":
                 assert word(pk, PRESENT_LITERAL) == (lp.VA + lp.PRESENT_AT) | 1, "switch it on first"
                 print(focus_height(p, pk, header_live.read_local, True) or "Focus View stops above the title")
-                return
-            if mode == "models":
-                assert word(pk, PRESENT_LITERAL) == (lp.VA + lp.PRESENT_AT) | 1, "switch it on first"
-                pk.screen()
-                p.patch_atomic(lp.VA + lp.GRID_AT, struct.pack("<I", sys.argv[2] == "grid"))
-                print("model list:", sys.argv[2])
                 return
             if mode == "state":
                 for n, (at, _) in lp.HOOKS.items():

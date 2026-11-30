@@ -53,6 +53,7 @@ class Floor:
             mu.mem_write(dst, bytes(seg))
         for a in STUBS:
             mu.mem_write(a, bytes.fromhex("00207047"))          # movs r0, #0; bx lr
+        mu.mem_write(0x284E80AC + 40 * lp.GRID_ID + 0xC, struct.pack("<I", 1))      # the Grid switch: List
         mu.mem_write(lp.VA, CODE)
         mu.mem_write(lp.FAR_VA, FAR)
         mu.mem_write(lp.VA + 24, struct.pack("<I", OLD | 1))
@@ -854,7 +855,7 @@ def model_grid(segs, shot=None):
         mu.mem_write(cat_icons + 0x24 * i + 0xC, struct.pack("<2i", 25, 25 + 39 * i))
         mu.mem_write(cat_icons + 0x24 * i + 0x20, bytes(4))
     mu.mem_write(lp.VA + lp.OLD_MODELS_AT, struct.pack("<I", OLD | 1))
-    mu.mem_write(lp.VA + lp.GRID_AT, struct.pack("<I", 1))
+    mu.mem_write(lp.GRID_VALUE, bytes(4))
     px = lambda x, y: struct.unpack("<H", mu.mem_read(FB0 + 2 * (y * 800 + x), 2))[0]
     xy = lambda w, o: struct.unpack("<2i", mu.mem_read(w + o, 8))
 
@@ -903,7 +904,7 @@ def model_grid(segs, shot=None):
     mu.mem_write(0x28700800 + 32 * 0, b"Noise Gate" + bytes(6))      # the list scrolls
     paint()
     assert bytes(mu.mem_read(FB0, 768000)) != once
-    mu.mem_write(lp.VA + lp.GRID_AT, bytes(4))
+    mu.mem_write(lp.GRID_VALUE, struct.pack("<I", 1))
     paint()
     assert xy(models + 0x30 * 3, 8) == (524, 142) and xy(cats + 0x30 * 3, 8) == (50, 142)
     assert xy(types + 0x30, 8) == (265, 64) and xy(cat_icons + 0x24 * 7, 0xC) == (25, 298)
