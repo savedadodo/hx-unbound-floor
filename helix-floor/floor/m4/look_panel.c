@@ -41,6 +41,14 @@
  * (from the knob panel's page marker) beside the knobs' title. lp_gs places the widgets as the view shows and puts them
  * back as it hides; lp_settings stands in the view's layer node for its paint.
  *
+ * With the joystick left of the models the stock takes them away: the grid then shows the category's first eight from
+ * the model table, and the bar its types, both dimmed.
+ *
+ * What the stock writes grey (no room on the DSP) is grey in the grid, its picture faded in both layouts.
+ *
+ * The joystick on the model grid and the preset list goes to the neighbour on screen (lp_keys, lp_pkeys, in those views'
+ * key routine pointers, taken over with a frame shown while the list is up).
+ *
  * Model list: its knobs are dials too (lp_ml, in that view's show / hide handler pointer, ML_ON), under the top line
  * moved up to the list's end; the panel's title is left out there.
  *
@@ -142,7 +150,7 @@ __attribute__((naked, section(".text.entry"))) void entry(void)
 {
     __asm__("b.w hook_text\n b.w hook_image\n b.w hook_rect\n b.w hook_size\n b.w hook_slider\n b.w lp_present\n"
             " .word 0\n .word 0\n .word 0\n .word 0\n b.w lp_handler\n .word 0\n .word 1\n b.w hook_fill\n b.w lp_picture\n b.w lp_presets\n .word 0\n b.w lp_settings\n .word 0\n b.w lp_models\n .word 0\n b.w lp_gs\n .word 0\n .word 0\n"
-            " b.w lp_pl\n .word 0\n .word 0\n b.w lp_text\n .word 0\n b.w lp_ml\n .word 0\n .word 0\n");
+            " b.w lp_pl\n .word 0\n .word 0\n b.w lp_text\n .word 0\n b.w lp_ml\n .word 0\n .word 0\n b.w lp_keys\n .word 0\n b.w lp_pkeys\n .word 0\n");
 }
 
 /* the home view's rows 90, 162, 234, 306 (72 apart) -> 88, 149, 211, 272. The first stays at 88 or lower: the header
@@ -365,6 +373,144 @@ FAR __attribute__((used)) static u32 lp_ml(u32 event, u32 shown, u32 view)
     return result;
 }
 
+/* The joystick. The stock's lists get {class, key, 0, 0, value 1: pressed} in a key routine the view keeps; ours stands in
+ * its place and sends the stock the keys it knows, with the choice moved first where one step is not enough. Keys 8 up,
+ * 9 down, 10 left, 11 right; turning the joystick is another routine, one step at a time, left as it is. */
+enum { UP = 8, DOWN, LEFT, RIGHT };
+#define KEYS_SLOT 0x28188edcu           /* the model list view's key routine: set once the list has shown */
+#define KEYS_STOCK 0x280cb231u
+#define KEYS_VIEW 0x28188eb8u           /* that view: +0x43 the column the joystick is in */
+#define PKEYS_SLOT 0x2818adacu          /* the preset list view's likewise */
+#define PKEYS_STOCK 0x280d0f8du
+static int chosen(int side, int i);
+
+#define SEL_BLOCK ((u32 (*)(u32 *))0x281043e9)
+
+#define MODEL_COUNT ((int (*)(int, int))0x2814781d)    /* models in a category's type */
+#define FAVORITE_COUNT (((int (*)(u32))0x280b20f1)(((u32 (*)(void))0x280b2dd9)()))
+
+FAR static void send(u32 old, u32 event, u32 view, int key, int times)
+{
+    volatile u32 copy[2];
+    copy[0] = R32(event);
+    copy[1] = R32(event + 4);
+    ((volatile u8 *)copy)[1] = (u8)key;
+    while (times--)
+        ((void (*)(u32, u32))old)((u32)copy, view);
+}
+
+/* one stock step from `from`, with `top` the first model shown: if the stock finds nothing it can offer that way it
+ * moves nothing, and the choice and the view are put back as they were */
+FAR static void move(u32 old, u32 event, u32 view, int key, u32 at, int from, int top)
+{
+    u32 chosen = R32(at);
+    int shown = R8(view + 0x49);
+    R32(at) = (u32)from;
+    R8(view + 0x49) = (u8)top;
+    send(old, event, view, key, 1);
+    if (R32(at) == (u32)from) {
+        R32(at) = chosen;
+        R8(view + 0x49) = (u8)shown;
+    }
+}
+
+/* The model list as a grid, two lines of four in reading order. view +0x43: the column the stock has focused (0
+ * categories, 1 types, 2 models, 6 favorites), +0x49 the first model shown, +0x54 the chosen one (a word a DSP; the
+ * favorites' is the first), +0x4f / +0x51 the category and type (a byte a DSP). The categories stay a column (right: into
+ * the models). The types lie in the bar: left and right choose, down goes to the models. In the models the four keys go
+ * to the neighbouring card; left of the first column are the categories, over the first line of the list the types.
+ * The favorites move the same way, with no types over them */
+FAR __attribute__((used)) static void lp_keys(u32 event, u32 view)
+{
+    u32 old = KEYS_STOCK;
+    int key = R8(event + 1), col = R8(view + 0x43);
+    if (!GRID || R32(event + 4) != 1 || key < UP || key > RIGHT || (col > 2 && col != 6)) {
+        send(old, event, view, key, 1);
+        return;
+    }
+    u32 which = 0;
+    SEL_BLOCK(&which);
+    int dsp = which & 0xff, cat = R8(view + 0x4f + dsp), type = R8(view + 0x51 + dsp);
+    if (col == 0) {                                     /* right goes past the types, which are not beside it here */
+        send(old, event, view, key, key == RIGHT && cat > 1 ? 2 : 1);
+    } else if (col == 1) {
+        if (key == DOWN) {
+            send(old, event, view, RIGHT, 1);
+        } else if (key == LEFT) {
+            send(old, event, view, type ? UP : LEFT, 1);
+            if (type && R8(view + 0x51 + dsp) == type)  /* none offered before this type: to the categories */
+                send(old, event, view, LEFT, 1);
+        } else if (key == RIGHT) {
+            send(old, event, view, DOWN, 1);
+        }
+    } else {
+        u32 at = view + 0x54 + (col == 2 ? 4 * dsp : 0);
+        int chosen = (int)R32(at), top = R8(view + 0x49), place = chosen - top, out = col == 2 ? 2 : 1;
+        if (key == LEFT) {
+            if (place & 3) {
+                send(old, event, view, UP, 1);
+                if ((int)R32(at) == chosen)             /* nothing offered before it: out to the categories */
+                    send(old, event, view, LEFT, out);
+            } else {
+                send(old, event, view, LEFT, out);
+            }
+        } else if (key == RIGHT) {
+            if ((place & 3) != 3)
+                send(old, event, view, DOWN, 1);
+        } else if (key == UP) {
+            if (chosen < 4) {
+                if (col == 2)                           /* the favorites have no types over them */
+                    send(old, event, view, LEFT, 1);
+                return;
+            }
+            move(old, event, view, UP, at, chosen - 3, place < 4 ? (top >= 4 ? top - 4 : 0) : top);
+            if ((int)R32(at) == chosen && col == 2)     /* nothing offered above: the types */
+                send(old, event, view, LEFT, 1);
+        } else {
+            int last = (col == 2 ? MODEL_COUNT(cat, type) : FAVORITE_COUNT) - 1;
+            int to = chosen + 4 > last ? last : chosen + 4;
+            if (to <= chosen || (to - top) >> 2 <= place >> 2)
+                return;                                 /* no line below */
+            move(old, event, view, DOWN, at, to - 1, place >= 4 ? top + 4 : top);
+        }
+    }
+}
+
+/* The preset list's two columns of four: left and right go across, four presets on or back; left of the first column
+ * the stock goes to the setlists. view +0x6c: 0 setlists, 1 presets; +0x59 the chosen preset, 0..127 */
+FAR __attribute__((used)) static void lp_pkeys(u32 event, u32 view)
+{
+    u32 old = PKEYS_STOCK;
+    int key = R8(event + 1), preset = R8(view + 0x59);
+    if (R32(event + 4) == 1 && R8(view + 0x6c) == 1 && (key == LEFT || key == RIGHT)) {
+        int row = 0;
+        while (row < 8 && !chosen(1, row))
+            row++;
+        if (key == RIGHT && row < 4 && preset + 4 <= 127) {
+            R8(view + 0x59) = (u8)(preset + 3);
+            send(old, event, view, DOWN, 1);
+            return;
+        }
+        if (key == LEFT && row >= 4 && row < 8 && preset >= 4) {
+            R8(view + 0x59) = (u8)(preset - 3);
+            send(old, event, view, UP, 1);
+            return;
+        }
+    }
+    send(old, event, view, key, 1);
+}
+
+#define MODELS_NODE 0x28175358u         /* the model list's layer node */
+#define PRESETS_NODE 0x28175370u        /* the preset list's layer node: +0 bit 0 shown */
+/* a list shown: its keys come to ours, if the stock's routine is there */
+FAR static void take_keys(void)
+{
+    if ((R32(MODELS_NODE) & 1) && R32(KEYS_SLOT) == KEYS_STOCK)
+        R32(KEYS_SLOT) = (VA + 128) | 1;
+    if ((R32(PRESETS_NODE) & 1) && R32(PKEYS_SLOT) == PKEYS_STOCK)
+        R32(PKEYS_SLOT) = (VA + 136) | 1;
+}
+
 #define ACCENT 0xb072e0u                /* Unbound's purple */
 #define SEPARATOR 0x262932u
 
@@ -382,7 +528,6 @@ __attribute__((used)) static u32 recolour(u32 w, u32 h, u32 colour)
     return colour;
 }
 
-#define PRESETS_NODE 0x28175370u        /* the preset list's layer node: +0 bit 0 shown */
 #define SET_ROWS 0x2818b6f0u            /* the eight setlist name widgets, 0x30 apart: +0x18 style, 1 bold */
 #define PRESET_ROWS 0x2818bdb8u         /* the eight preset name widgets, likewise */
 #define BOLD 1
@@ -447,7 +592,6 @@ static void tab_box(int i, int *x, int *y)
 
 static u16 tab_ground(int i) { return R32(LABELS + 0x30 * i + 0x1c) == 0xffffff ? CHOSEN : CARD; }
 
-#define MODELS_NODE 0x28175358u         /* the model list's layer node */
 #define CATEGORIES 0x281897ccu          /* its text widgets, eight rows 0x30 apart: +0x18 style (1 chosen), +0x1c colour, */
 #define TYPES 0x28189c14u               /* +0x2a shown, +0x2c surface */
 #define MODELS 0x28189ff4u
@@ -485,12 +629,12 @@ FAR static int cell(int side, int i, int *x, int *y, int *w, int *h)
         *w = side == 0 ? 240 : side == 1 ? 208 : 324;
         *h = 36;
     } else if (side == 0) {
-        *x = 4, *y = 55 + 33 * i, *w = 166, *h = 32;
+        *x = 4, *y = 55 + 33 * i, *w = 192, *h = 32;
     } else if (side == 1) {
-        *x = 404 + 98 * i, *y = 11, *w = 94, *h = 32;
+        *x = 200 + 149 * i, *y = 11, *w = 145, *h = 32;
         return i < 4;
     } else {
-        *x = 176 + 156 * (i >> 1), *y = 58 + 138 * (i & 1), *w = 152, *h = 134;
+        *x = 198 + 150 * (i & 3), *y = 58 + 138 * (i >> 2), *w = 146, *h = 134;
     }
     return 1;
 }
@@ -503,6 +647,11 @@ static u16 model_ground(int side, int i, u16 *edge)
     u16 c = 0;
     if (R8(widget + 0x2a) == 1)
         c = side == 1 ? (sel ? RAIL : 0) : sel ? tint[cat] : side == 2 ? CARD : 0;
+    if (side == 2 && c) {
+        u32 s = R32(widget);
+        if (s - 0x28000000 >= 0x2000000 || !R8(s))     /* emptied (no name): the joystick is left of this column */
+            c = 0;
+    }
     *edge = sel && c && side != 1 ? edge_of[cat] : c;
     return c;
 }
@@ -1034,14 +1183,27 @@ NEAR static void plain(u16 *p, int w, int h, u16 c)
             p[i] = c;
 }
 
-/* a glyph's pixels (4 bits each, 8 a word) in white over ground */
+static u16 ink __attribute__((section(".data"))) = C5(31, 31, 31);     /* the grid's letters now */
+
+/* a box faded half way to ground */
+NEAR static void fade(u16 *p, int w, int h, u16 ground)
+{
+    for (int j = 0; j < h; j++, p += 800)
+        for (int i = 0; i < w; i++)
+            p[i] = MIX(p[i], ground);
+}
+
+/* the stock writes a model or type it cannot offer (no room left on the DSP) in this grey */
+static int offered(u32 widget) { return (R32(widget + 0x1c) & 0xffffff) != 0x666666; }
+
+/* a glyph's pixels (4 bits each, 8 a word) in ink over ground */
 NEAR static void glyph(u16 *p, const volatile u32 *bits, int wide, int rows, u16 ground)
 {
     for (int j = 0; j < rows; j++, p += 800, bits += (wide + 7) / 8)
         for (int k = 0; k < wide; k++) {
             int v = (int)(bits[k >> 3] >> 4 * (k & 7) & 15);
             if (v)
-                p[k] = blend(ground, C5(31, 31, 31), v);
+                p[k] = blend(ground, ink, v);
         }
 }
 
@@ -1085,19 +1247,19 @@ FAR static void card_name(u16 *fb, u32 s, int x, int y, u16 ground)
         return;
     while (n < 25 && R8(s + n))
         n++;
-    if (fits(s, n, 144, &width) == n) {
-        line_of(fb, s, n, x + 76 - width / 2, y + 102, ground);
+    if (fits(s, n, 138, &width) == n) {
+        line_of(fb, s, n, x + 73 - width / 2, y + 102, ground);
         return;
     }
-    int most = fits(s, n, 144, &width);
+    int most = fits(s, n, 138, &width);
     for (int k = 1; k <= most; k++)
         if (R8(s + k) == ' ')
             cut = k;
     int first = cut ? cut : most, from = cut ? cut + 1 : most;
-    fits(s, first, 144, &width);
-    line_of(fb, s, first, x + 76 - width / 2, y + 89, ground);
-    int second = fits(s + from, n - from, 144, &width);
-    line_of(fb, s + from, second, x + 76 - width / 2, y + 115, ground);
+    fits(s, first, 138, &width);
+    line_of(fb, s, first, x + 73 - width / 2, y + 89, ground);
+    int second = fits(s + from, n - from, 138, &width);
+    line_of(fb, s + from, second, x + 73 - width / 2, y + 115, ground);
 }
 
 /* row i's name, hashed, and its picture, looked up when the name changes; 0: no name */
@@ -1122,38 +1284,150 @@ FAR static void model_pictures(u16 *fb)
     for (int i = 0; i < 8; i++) {
         u16 e, ground = model_ground(2, i, &e);
         u32 hash;
-        if (ground && row_name(i, &hash))
-            thumb(fb + (24 + 39 * i) * 800 + 484, (const volatile u16 *)pictured[i], ground);
+        if (ground && row_name(i, &hash)) {
+            u16 *at = fb + (24 + 39 * i) * 800 + 484;
+            thumb(at, (const volatile u16 *)pictured[i], ground);
+            if (!offered(MODELS + 0x30 * i))
+                fade(at, 36, 32, ground);
+        }
     }
+}
+
+/* the types' names as the stock last showed them, a category's four of 16 bytes, for while it takes them away: SDRAM
+ * the watch left alone, ours once its first word says so */
+#define TYPE_NAMES 0x29fa2000u
+#define TYPE_AT(cat, i) (TYPE_NAMES + 16 + 16 * (4 * (cat) + (i)))
+#define CATEGORY_COUNT 19
+#define FAVORITES 1                     /* the Favorites' category: its models are the favorites' own */
+
+FAR static void remember_types(int cat)
+{
+    if (R32(TYPE_NAMES) != 0x31505954u) {
+        for (int k = 4; k < 16 + 16 * 4 * CATEGORY_COUNT; k += 4)
+            R32(TYPE_NAMES + k) = 0;
+        R32(TYPE_NAMES) = 0x31505954u;
+    }
+    for (int i = 0; i < 4; i++) {
+        u32 w = TYPES + 0x30 * i, s = R32(w);
+        if (R8(w + 0x2a) == 1 && s - 0x28000000 < 0x2000000 && R8(s))
+            for (int k = 0; k < 15; k++) {
+                R8(TYPE_AT(cat, i) + k) = R8(s + k);
+                if (!R8(s + k))
+                    break;
+            }
+    }
+}
+
+/* the category and type the list is at, for the selected block's DSP */
+FAR static int listed(int *type)
+{
+    u32 which = 0;
+    SEL_BLOCK(&which);
+    int dsp = which & 0xff, cat = R8(KEYS_VIEW + 0x4f + dsp);
+    *type = R8(KEYS_VIEW + 0x51 + dsp);
+    return cat < CATEGORY_COUNT && *type < 4 ? cat : -1;
 }
 
 static u32 carded[2][8] __attribute__((section(".data"))) = { { 0 } };  /* what each frame's grid card shows */
 
-/* the grid's cards, each anew when its model or choice changed or the stock drew over it (black inside it) */
+/* a favorite's model (the row's place in the favorites): its entry in the model table, or 0 */
+FAR static u32 favorite_entry(int row)
+{
+    volatile u32 out[16];
+    for (int k = 0; k < 16; k++)
+        out[k] = 0;
+    if (row < 0 || row >= FAVORITE_COUNT)
+        return 0;
+    ((void (*)(u32, int, volatile u32 *))0x280b21d1)(((u32 (*)(void))0x280b2dd9)(), row, out);
+    u32 cat = ((volatile u8 *)out)[12], type = ((volatile u8 *)out)[13], at = out[4];
+    if (cat >= CATEGORY_COUNT || type >= 4 || at >= R32(MODEL_COUNTS + 4 * (4 * cat + type)))
+        return 0;
+    return R32(MODEL_TABLE + 4 * (4 * cat + type)) + 48 * at;
+}
+
+static u32 liked[8] __attribute__((section(".data"))) = { 0 };      /* each favorite row's name hash and picture */
+static u32 liked_picture[8] __attribute__((section(".data"))) = { 0 };
+
+/* a card's pixels, one row in twelve, folded: another number once anything else has drawn there */
+NEAR static u32 marks(const volatile u16 *p, int w, int h)
+{
+    u32 v = 0;
+    for (int j = 10; j < h - 4; j += 12)
+        for (int k = 4; k < w - 4; k++)
+            v = v * 31 + p[j * 800 + k];
+    return v;
+}
+
+static u32 inked[2][8] __attribute__((section(".data"))) = { { 0 } };   /* each card's marks as we left it */
+
+/* the grid's cards, each anew when its model or choice changed or the stock drew over it (its black boxes, or old
+ * pixels it copies back) */
 FAR static void model_grid(u16 *fb, int n)
 {
+    int type, cat = listed(&type), column = R8(KEYS_VIEW + 0x43), preview = column < 2 && cat >= 0;
+    if (column == 1 || column == 2)
+        remember_types(cat < 0 ? 0 : cat);
     for (int i = 0; i < 8; i++) {
         int x, y, w, h;
         cell(2, i, &x, &y, &w, &h);
-        u16 edge, ground = model_ground(2, i, &edge);
-        u32 hash = 0, s = ground ? row_name(i, &hash) : 0;
-        u32 now = (hash * 31 + ground) * 31 + edge + 1;
+        u16 edge = CARD, ground = 0;
+        u32 hash = 0, s = 0, picture = 0;
+        int can = 0;
+        if (preview) {                                      /* the stock has taken the models away: the first eight */
+            u32 list = 4 * cat + type, e = R32(MODEL_TABLE + 4 * list), m = 0;
+            if (cat == FAVORITES)
+                m = favorite_entry(i);
+            else if ((e - 0x28000000 < 0x1000000 || e - 0x10000000 < 0x100000) && i < (int)R32(MODEL_COUNTS + 4 * list))
+                m = e + 48 * i;
+            if (m) {
+                int side = 0;
+                s = m + 14;
+                picture = stored_picture(*(volatile u16 *)(m + 12), &side);
+                picture = side == 36 ? picture : 0;
+                ground = CARD;
+                if (cat == FAVORITES)                       /* by the name it was saved under */
+                    s = ((u32 (*)(void))0x280b2dd9)() + 0x150 * i + 1;
+                hash = s;
+            }
+        } else {
+            ground = model_ground(2, i, &edge);
+            s = ground ? row_name(i, &hash) : 0;
+            picture = pictured[i];
+            can = offered(MODELS + 0x30 * i);
+            if (s && column == 6) {                         /* a favorite may be named anything: by its model */
+                if (liked[i] != hash) {
+                    u32 e = favorite_entry(R8(KEYS_VIEW + 0x49) + i);
+                    int side = 0;
+                    u32 at = e ? stored_picture(*(volatile u16 *)(e + 12), &side) : 0;
+                    liked_picture[i] = side == 36 ? at : 0;
+                    liked[i] = hash;
+                }
+                if (liked_picture[i])
+                    picture = liked_picture[i];
+            }
+        }
         volatile u16 *p = fb + y * 800 + x;
-        int over = 0;
-        for (int j = 10; ground && !over && j < h - 4; j += 12)
-            over = holes(p + j * 800 + 4, w - 8);
-        if (carded[n][i] == now && !over && (ground ? p[12 * 800 + 4] : !p[12 * 800 + 4]))
+        if (!ground) {                                      /* no card: nothing of the stock's stays there either */
+            plain(fb + (y - 2) * 800 + x - 4, w + ((i & 3) < 3 ? 4 : 6), h + 4, 0);
+            carded[n][i] = 0;
+            continue;
+        }
+        u32 now = (((hash * 31 + ground) * 31 + edge) * 31 + can) * 31 + picture + 1;
+        if (carded[n][i] == now && inked[n][i] == marks(p, w, h))
             continue;
         carded[n][i] = now;
-        plain(fb + (y - 2) * 800 + x - 4, w + (i < 6 ? 4 : 8), h + 4, 0);   /* and the gaps round it */
-        if (!ground)
-            continue;
+        plain(fb + (y - 2) * 800 + x - 4, w + ((i & 3) < 3 ? 4 : 6), h + 4, 0);     /* and the gaps round it */
         rounded(fb, x, y, w, h, ground, edge, 0);
-        if (!s)
-            continue;
-        if (pictured[i])
-            enlarge(fb + (y + 5) * 800 + x + 40, (const volatile u16 *)pictured[i], ground);
-        card_name(fb, s, x, y, ground);
+        if (picture) {
+            enlarge(fb + (y + 5) * 800 + x + 37, (const volatile u16 *)picture, ground);
+            if (!can)
+                fade(fb + (y + 5) * 800 + x + 37, 72, 72, ground);
+        }
+        ink = can ? C5(31, 31, 31) : C5(12, 12, 13);
+        if (s)
+            card_name(fb, s, x, y, ground);
+        ink = C5(31, 31, 31);
+        inked[n][i] = marks(p, w, h);
     }
 }
 
@@ -1169,14 +1443,23 @@ FAR static void grid_bar(u16 *fb)
     line_of(fb, (u32)title, 12, 44, 27, TOPBAR);
     for (int i = 0; i < 4; i++) {
         u32 w = TYPES + 0x30 * i, s = R32(w);
-        if (R8(w + 0x2a) != 1 || s - 0x28000000 >= 0x2000000)
-            continue;
         u16 edge, ground = model_ground(1, i, &edge);
+        int type, cat = listed(&type), gone = R8(KEYS_VIEW + 0x43) == 0 && cat >= 0 && R32(TYPE_NAMES) == 0x31505954u;
+        if (gone) {                                         /* the joystick in the categories: as last seen */
+            s = TYPE_AT(cat, i);
+            ground = 0;
+            if (!R8(s))
+                continue;
+        } else if (R8(w + 0x2a) != 1 || s - 0x28000000 >= 0x2000000) {
+            continue;
+        }
         int n = 0, width;
         while (n < 16 && R8(s + n))
             n++;
-        n = fits(s, n, 90, &width);
-        line_of(fb, s, n, 451 + 98 * i - width / 2, 27, ground ? ground : TOPBAR);
+        n = fits(s, n, 141, &width);
+        ink = !gone && offered(w) ? C5(31, 31, 31) : C5(12, 12, 13);
+        line_of(fb, s, n, 272 + 149 * i - width / 2, 27, ground ? ground : TOPBAR);
+        ink = C5(31, 31, 31);
     }
 }
 
@@ -1197,7 +1480,7 @@ FAR static void place_models(void)
             u32 w = k == 0 ? MODELS + 0x30 * i : k == 1 ? CATEGORIES + 0x30 * i : k == 2 ? TYPES + 0x30 * i
                     : CATEGORY_ICONS + 0x24 * i;
             int kind = k < 3 ? TEXT : IMAGE;
-            int x = k == 0 ? NAME_X : k == 1 ? (grid ? 40 : 50) : k == 2 ? 265 : grid ? 18 : 25, y = low;
+            int x = k == 0 ? NAME_X : k == 1 ? (grid ? 36 : 50) : k == 2 ? 265 : grid ? 16 : 25, y = low;
             if (grid && k == 0)
                 y = 100 + 27 * i;                   /* out of the bar, under cards */
             if (grid && (k == 1 || k == 3))
@@ -1217,6 +1500,32 @@ FAR static void place_models(void)
 
 FAR static void wipes_nothing(u32 w);
 
+/* the pills and cards of the columns drawn as boxes, from side first (the grid's model cards are drawn by model_grid) */
+FAR static void model_pills(u16 *fb, int first)
+{
+    int grid = GRID != 0;
+    for (int i = 0; i < 8; i++)
+        for (int side = first; side < 3 - grid; side++) {
+            int x, y, w, h;
+            u16 e, col = model_ground(side, i, &e);
+            if (!cell(side, i, &x, &y, &w, &h) || (grid && side == 1 && !col))
+                continue;
+            /* the grid has no arrows: the joystick's column (categories, types) has its choice edged in purple */
+            if (grid && col && side == R8(KEYS_VIEW + 0x43) && R8((side ? TYPES : CATEGORIES) + 0x30 * i + 0x18) == BOLD)
+                e = CHOSEN_EDGE;
+            volatile u16 *p = fb + y * 800 + x;
+            /* the list draws its category picture and its arrow on black: their corners tell */
+            /* in the grid's bar, just filled, the chosen type's pill is drawn every time */
+            int hole = col && side < 2 &&
+                       (grid ? side == 1 || holes(p + 8 * 800 + 3, w - 6) || holes(p + (h - 9) * 800 + 3, w - 6)
+                             : !p[4 * 800 + (side ? 189 : 219)] || (!side && !p[4 * 800 + 8]));
+            for (int k = 2; grid && !side && !col && !hole && k < w - 2; k++)  /* a part of an old pill: */
+                hole = p[2 * 800 + k] || p[(h - 3) * 800 + k];                  /* letters do not reach these rows */
+            if (hole || p[18 * 800 + 3] != col || p[18 * 800] != e || p[2 * 800 + w / 2] != col)
+                rounded(fb, x, y, w, h, col, e, !grid && side == 1 && col);
+        }
+}
+
 /* the model list's paint, its widgets placed first, then its cards and pictures (or the title bar and the grid) */
 FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
 {
@@ -1231,21 +1540,7 @@ FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
     colours();
     if (grid)
         plain(fb, 800, BAR_ROWS - 1, TOPBAR);
-    for (int i = 0; i < 8; i++)
-        for (int side = 0; side < 3 - grid; side++) {
-            int x, y, w, h;
-            u16 e, col = model_ground(side, i, &e);
-            if (!cell(side, i, &x, &y, &w, &h) || (grid && side == 1 && !col))
-                continue;
-            volatile u16 *p = fb + y * 800 + x;
-            /* the list draws its category picture and its arrow on black: their corners tell */
-            /* in the grid's bar, just filled, the chosen type's pill is drawn every time */
-            int hole = col && side < 2 &&
-                       (grid ? side == 1 || holes(p + 8 * 800 + 3, w - 6) || holes(p + (h - 9) * 800 + 3, w - 6)
-                             : !p[4 * 800 + (side ? 189 : 219)] || (!side && !p[4 * 800 + 8]));
-            if (hole || p[18 * 800 + 3] != col || p[18 * 800] != e || p[2 * 800 + w / 2] != col)
-                rounded(fb, x, y, w, h, col, e, !grid && side == 1 && col);
-        }
+    model_pills(fb, 0);
     if (grid) {
         grid_bar(fb);
         model_grid(fb, frame != FB0);
@@ -1303,6 +1598,7 @@ FAR __attribute__((used)) static u32 lp_pl(u32 event, u32 shown, u32 view)
     return result;
 }
 
+#define METER_SCALE 0x281b9518u         /* the level meter's scale, a picture beside the knobs' title */
 #define BUTTONS 0x281b8e28u             /* the six button picture widgets, 0x24 apart: +0xc x, +0x10 y, +0x14 w,
                                          * +0x18 h, +0x1c anchor, +0x1d shown, +0x20 surface (+0x24 to be drawn) */
 #define GREY(l) ((u16)((l) << 10 | (l) << 5 | ((l) < 30 ? (l) + 2 : 31)))  /* no pure grey but white, none of the dial's */
@@ -1409,6 +1705,8 @@ static void bridge(u16 *fb)
  * are drawn as hidden widgets (the stock then only passes on their cleared area) */
 __attribute__((used)) static void lp_picture(u32 canvas, u32 clip, u32 w)
 {
+    if (w == METER_SCALE && ML_ON)      /* the panel's level meter has no place over the model list's dials */
+        return;
     /* as a grid the model list's arrows and type pictures have no place */
     if (w - PL_ICONS < 8 * 0x24 || w == PL_ARROW || w == GEQ_RACK || w == MODEL_ARROWS + 0x24 ||
         w == MODEL_ARROWS + 5 * 0x24 ||
@@ -1596,7 +1894,6 @@ static void gone(u16 *fb, int n, int i)
             dial(fb, DIAL_X(i), DIAL_Y, (int)(seen[m][i][0] >> 16), (u16)seen[m][i][0], 0, DIAL_ROWS - 1, 1);
 }
 
-#define SEL_BLOCK ((u32 (*)(u32 *))0x281043e9)
 #define PRESET_OBJ ((u32 (*)(void))0x28114a1d)
 #define BLOCK_DESC ((int (*)(u32, u32, void *))0x28148ccd)
 #define THUMB_X 8
@@ -1682,12 +1979,23 @@ NEAR static void untitle(u16 *fb)
     }
 }
 
+/* with every frame shown too: the stock paints only what it changed, so one of the two frames can keep an old pill */
+FAR static void keep_grid(u16 *fb, int n)
+{
+    colours();
+    model_pills(fb, 0);
+    model_grid(fb, n);
+}
+
 __attribute__((used)) static void draw(u32 frame)
 {
     int n = frame == FB0 ? 0 : frame == FB0 + FB_SIZE ? 1 : -1;
     if (n < 0)
         return;
     titled((u16 *)frame);
+    take_keys();
+    if ((R32(MODELS_NODE) & 1) && GRID)
+        keep_grid((u16 *)frame, frame != FB0);
     place_models();
     if (R8(STATE60) && R32(HOME_VIEW) == 1)
         bridge((u16 *)frame);

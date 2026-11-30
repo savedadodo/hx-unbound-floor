@@ -45,12 +45,17 @@ GS_SLOT, GS_STOCK = 0x281753C0, 0x280C4131              # Global Settings' show 
 PL_SLOT, PL_STOCK = 0x28175378, 0x280D1391              # the preset list's show / hide handler pointer
 MODELS_SLOT, MODELS_PAINT, MODELS_VIEW = 0x2817535C, 0x280CB84D, 0x28188EB8
 ML_SLOT, ML_STOCK = 0x28175360, 0x280CBA0D             # the model list's show / hide handler pointer
+KEYS_SLOT, KEYS_STOCK = 0x28188EDC, 0x280CB231          # the model list view's key routine
+PKEYS_SLOT, PKEYS_STOCK = 0x2818ADAC, 0x280D0F8D        # the preset list view's
 PAINTS = ((MODELS_SLOT, MODELS_PAINT, MODELS_VIEW, lp.MODELS_AT, lp.OLD_MODELS_AT),
           (PRESETS_SLOT, PRESETS_PAINT, PRESETS_VIEW, lp.PRESETS_AT, lp.OLD_PRESETS_AT),
           (SETTINGS_SLOT, SETTINGS_PAINT, SETTINGS_VIEW, lp.SETTINGS_AT, lp.OLD_SETTINGS_AT),
           (GS_SLOT, GS_STOCK, None, lp.GS_AT, lp.OLD_GS_AT),
           (PL_SLOT, PL_STOCK, None, lp.PL_AT, lp.OLD_PL_AT),
           (ML_SLOT, ML_STOCK, None, lp.ML_AT, lp.OLD_ML_AT))
+# the two lists' key routines: the module takes these over itself while a list shows (empty until one has); `off` puts
+# the stock's back
+KEY_SLOTS = ((KEYS_SLOT, KEYS_STOCK, lp.KEYS_AT), (PKEYS_SLOT, PKEYS_STOCK, lp.PKEYS_AT))
 PROBE_AT = 0x1008C484                                   # fe_pre's PROBE0 in the installed build (aee26983)
 PROBE_OLD = PROBE_NEW = 180 * 1600 + 300           # 180 lies between these closer rows too
 RELAY = 0x29F02300                                      # the repositioning stub, free SDRAM
@@ -392,6 +397,10 @@ def switch(p, pk, mode, code, read_local, saved=None):
         if heads[n] == hook(n):
             p.patch_atomic(lp.HOOKS[n][0], bytes.fromhex(STOCK[n]))
     p.patch_atomic(PROBE_AT, struct.pack("<I", PROBE_OLD))
+    for at, stock, mine_at in KEY_SLOTS:                # after the present: nothing takes them again
+        if word(pk, at) == (lp.VA + mine_at) | 1:
+            pk.screen()
+            p.patch_atomic(at, struct.pack("<I", stock))
     focus_height(p, pk, read_local, False)
     setting_entry(p, pk, False)                         # gone before its words are
     if text_check(p, pk) == (lp.VA + lp.TEXT_AT) | 1:

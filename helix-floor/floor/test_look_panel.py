@@ -464,6 +464,10 @@ def model_cards(segs):
             mu.mem_write(w + 0x2A, bytes([shown]))
             mu.mem_write(w + 0x2C, struct.pack("<I", surf))
     mu.mem_write(lp.VA + lp.OLD_MODELS_AT, struct.pack("<I", OLD | 1))
+    mu.mem_write(0x28780000, b"A model" + bytes(1))                 # every model row has a name
+    for i in range(8):
+        mu.mem_write(models + 0x30 * i, struct.pack("<I", 0x28780000))
+
     def run():
         assert f.call(lp.VA + lp.MODELS_AT, FB0, 0, 0, count=60_000_000) == 0x77
 
@@ -495,6 +499,9 @@ def model_cards(segs):
         mu.mem_write(SP, struct.pack("<3I", h, 0, 0))
         f.call(lp.HOOKS["fill"][0], FB0, 50, y, 100)
         assert (px(60, 310) == 0x7FFF) == kept, (y, h, hex(px(60, 310)))
+    mu.mem_write(models + 0x30 * 4, bytes(4))                       # the joystick left of the models: the stock takes
+    run()                                                       # their names away
+    assert (px(476, 177), px(600, 180)) == (0, 0) or px(476, 22 + 39 * 4 + 20) == 0, "a card for an emptied row"
     print("model list: category pill and model cards in the category's colour; the title's clear spares the rows")
 
 
@@ -856,6 +863,8 @@ def model_grid(segs, shot=None):
         mu.mem_write(cat_icons + 0x24 * i + 0x20, bytes(4))
     mu.mem_write(lp.VA + lp.OLD_MODELS_AT, struct.pack("<I", OLD | 1))
     mu.mem_write(lp.GRID_VALUE, struct.pack("<I", 1))
+    mu.mem_write(0x28188EB8 + 0x43, bytes([2]))                  # the joystick in the models
+    mu.mem_write(0x281043E8, bytes.fromhex("7047"))             # the selected block: DSP 0
     px = lambda x, y: struct.unpack("<H", mu.mem_read(FB0 + 2 * (y * 800 + x), 2))[0]
     xy = lambda w, o: struct.unpack("<2i", mu.mem_read(w + o, 8))
 
@@ -865,24 +874,52 @@ def model_grid(segs, shot=None):
 
     mu.mem_write(FB0, bytes(768000))
     paint()
-    assert xy(models + 0x30 * 3, 8) == (524, 181) and xy(cats + 0x30 * 3, 8) == (40, 156)
-    assert xy(types + 0x30, 8) == (516, 12) and xy(cat_icons + 0x24 * 7, 0xC) == (18, 288)
+    assert xy(models + 0x30 * 3, 8) == (524, 181) and xy(cats + 0x30 * 3, 8) == (36, 156)
+    assert xy(types + 0x30, 8) == (516, 12) and xy(cat_icons + 0x24 * 7, 0xC) == (16, 288)
     assert (px(360, 2), px(700, 53)) == (bar, bar), "the bar"
     white = 0x7FFF
     assert any(px(x, y) == white for y in range(14, 42) for x in range(44, 240)), "no title"
-    assert (px(404 + 20, 13), px(502 + 20, 13)) == (rail, bar), "the chosen type's pill alone"
+    assert (px(200 + 20, 13), px(349 + 20, 13)) == (rail, bar), "the chosen type's pill alone"
     assert (px(20, 157), px(4, 170)) == (tint, full), "the category's pill in the rail"
-    cell = lambda i: (176 + 156 * (i >> 1), 58 + 138 * (i & 1))
+    cell = lambda i: (198 + 150 * (i & 3), 58 + 138 * (i >> 2))
     for i in range(7):
         x, y = cell(i)
         ground = tint if i == 2 else card
         assert (px(x + 20, y + 4), px(x, y + 60)) == (ground, full if i == 2 else card), ("card", i)
-        assert any(px(x + k, y + j) == white for j in range(80, 132) for k in range(4, 148)), ("no name", i)
-        assert not any(px(x + k, y + j) == 0 for j in range(12, 130, 7) for k in range(4, 148)), ("a black pixel", i)
+        assert any(px(x + k, y + j) == white for j in range(80, 132) for k in range(4, 142)), ("no name", i)
+        assert not any(px(x + k, y + j) == 0 for j in range(12, 130, 7) for k in range(4, 142)), ("a black pixel", i)
     x, y = cell(2)
-    assert (px(x + 40 + 36, y + 5 + 36), px(x + 40 + 4, y + 5 + 4)) == (0x7C00, tint), "the picture, twice as large"
+    assert (px(x + 37 + 36, y + 5 + 36), px(x + 37 + 4, y + 5 + 4)) == (0x7C00, tint), "the picture, twice as large"
     x, y = cell(7)
     assert px(x + 20, y + 20) == 0, "a card for a hidden row"
+    for k in range(40, 120):                                    # a stock line down through the hidden card
+        mu.mem_write(FB0 + 2 * ((y + k) * 800 + x + 20), struct.pack("<H", 0x2108))
+    paint()
+    assert not any(px(x + 20, y + k) for k in range(40, 120)), "a stock line stayed through a hidden card"
+    mu.mem_write(0x28700800 + 32 * 5, bytes(1))                 # an emptied row: no card
+    paint()
+    x, y = cell(5)
+    assert px(x + 20, y + 20) == 0, "a card for an emptied row"
+    mu.mem_write(0x28700800 + 32 * 5, b"L")
+    mu.mem_write(FB0 + 2 * (170 * 800 + 20), struct.pack("<H", 0x7FFF))       # an old pill left in a frame shown
+    for yy in range(155, 187):
+        mu.mem_write(FB0 + 2 * (yy * 800 + 7), struct.pack("<H", tint))
+    mu.mem_write(cats + 0x30 * 3 + 0x18, bytes([3]))
+    mu.mem_write(cats + 0x30 * 4 + 0x18, bytes([1]))
+    mu.mem_write(lp.VA + 24, struct.pack("<I", OLD | 1))
+    mu.ctl_flush_tb()
+    f.call(lp.VA + lp.PRESENT_AT, FB0, count=400_000_000)
+    assert px(7, 170) == 0, "the old pill stayed in a frame shown"
+    for xx in range(100, 190):                                  # the stock's text box took the pill's left part only
+        for yy in range(156, 186):
+            mu.mem_write(FB0 + 2 * (yy * 800 + xx), struct.pack("<H", tint))
+    mu.ctl_flush_tb()
+    f.call(lp.VA + lp.PRESENT_AT, FB0, count=400_000_000)
+    assert not any(px(xx, yy) for xx in range(100, 190) for yy in range(156, 186)), "the rest of the old pill stayed"
+    mu.mem_write(cats + 0x30 * 3 + 0x18, bytes([1]))
+    mu.mem_write(cats + 0x30 * 4 + 0x18, bytes([3]))
+    paint()
+    x, y = cell(7)
     mu.mem_write(FB0 + 2 * (343 * 800), struct.pack("<H", 0x1234) * 800)    # the panel's top line under the grid
     mu.mem_write(0x28700800 + 32 * 1, b"Red Squeeze" + bytes(5))
     paint()
@@ -890,10 +927,15 @@ def model_grid(segs, shot=None):
     mu.mem_write(0x28700800 + 32 * 1, b"Dyna Comp (new)" + bytes(1))
     mu.mem_write(FB0 + 2 * (343 * 800), bytes(1600))
     paint()
-    mu.mem_write(FB0 + 2 * (25 * 800 + 600), struct.pack("<H", white) * 4)  # a name the stock left on the bar
+    mu.mem_write(FB0 + 2 * (25 * 800 + 700), struct.pack("<H", white) * 4)  # a name the stock left on the bar (past the three pills)
     paint()
-    assert px(601, 25) == bar, "a leftover on the bar"
-    assert any(px(x, y) == white for y in range(14, 42) for x in range(404, 498)), "no type name"
+    assert px(701, 25) == bar, "a leftover on the bar"
+    assert any(px(x, y) == white for y in range(14, 42) for x in range(200, 345)), "no type name"
+    edge = 22 << 10 | 14 << 5 | 28
+    for column, at_ in ((0, (4, 170)), (1, (200, 26)), (2, None)):
+        mu.mem_write(0x28188EB8 + 0x43, bytes([column]))
+        paint()
+        assert (px(4, 170) == edge, px(200, 26) == edge) == (column == 0, column == 1), ("focus", column, px(4, 170), px(200, 26))
     once = bytes(mu.mem_read(FB0, 768000))
     if shot:
         from PIL import Image
@@ -908,6 +950,18 @@ def model_grid(segs, shot=None):
         mu.mem_write(FB0 + 2 * (j * 800 + 540), struct.pack("<H", white))
     paint()
     assert bytes(mu.mem_read(FB0, 768000)) == once, "the stock's drawing stayed"
+    grey_ink = 12 << 10 | 12 << 5 | 13
+    x, y = cell(2)
+    name_pixels = lambda frame_: sum(px(x + k, y + j) == frame_ for j in range(80, 132) for k in range(4, 142))
+    assert name_pixels(white) and not name_pixels(grey_ink)
+    mu.mem_write(models + 0x30 * 2 + 0x1C, struct.pack("<I", 0x666666))      # no room for it on the DSP
+    paint()
+    assert name_pixels(grey_ink) and not name_pixels(white), "an unavailable model not greyed"
+    mid = px(x + 37 + 36, y + 5 + 36)
+    assert mid not in (0x7C00, tint) and 0 < mid >> 10 < 31, ("its picture not faded", hex(mid))
+    mu.mem_write(models + 0x30 * 2 + 0x1C, struct.pack("<I", 0xFFFFFF))
+    paint()
+    assert px(x + 37 + 36, y + 5 + 36) == 0x7C00 and name_pixels(white), "not back"
     mu.mem_write(0x28700800 + 32 * 0, b"Noise Gate" + bytes(6))      # the list scrolls
     paint()
     assert bytes(mu.mem_read(FB0, 768000)) != once
@@ -915,6 +969,60 @@ def model_grid(segs, shot=None):
     paint()
     assert xy(models + 0x30 * 3, 8) == (524, 142) and xy(cats + 0x30 * 3, 8) == (50, 142)
     assert xy(types + 0x30, 8) == (265, 64) and xy(cat_icons + 0x24 * 7, 0xC) == (25, 298)
+    # the joystick in the categories: the stock empties the rows; the category's first models and its types stay, dim
+    table, counts = f.word(0x28134220 + 4 * 4 * 3), f.word(0x28134350 + 4 * 4 * 3)
+    assert counts >= 8
+    mu.mem_write(lp.GRID_VALUE, struct.pack("<I", 1))
+    mu.mem_write(0x281043E8, bytes.fromhex("7047"))
+    mu.mem_write(0x28188EB8 + 0x4F, bytes([3, 0, 0, 0]))
+    mu.mem_write(0x28188EB8 + 0x43, bytes([2]))
+    paint()
+    mu.mem_write(0x28188EB8 + 0x43, bytes([0]))
+    for i in range(8):
+        mu.mem_write(models + 0x30 * i, bytes(4))
+        mu.mem_write(types + 0x30 * i, bytes(4))
+    paint()
+    for i in range(8):
+        x, y = cell(i)
+        assert px(x + 20, y + 4) == card, ("no preview card", i)
+        assert any(px(x + k, y + j) == grey_ink for j in range(80, 132) for k in range(4, 142)), ("no preview name", i)
+        assert not any(px(x + k, y + j) == white for j in range(80, 132) for k in range(4, 142)), ("preview not dim", i)
+    assert any(px(xx, yy) == grey_ink for yy in range(14, 42) for xx in range(200, 345)), "the types went"
+    def pixels(i):
+        x, y = cell(i)
+        return [bytes(mu.mem_read(FB0 + 2 * ((y + k) * 800 + x), 2 * 146)) for k in range(134)]
+
+    was = pixels(1)                                              # old pixels copied over a card, none of them black
+    x, y = cell(1)
+    for k in range(20, 130):
+        mu.mem_write(FB0 + 2 * ((y + k) * 800 + x + 90), struct.pack("<H", white))
+    paint()
+    assert pixels(1) == was, "old pixels left on a card"
+    obj = 0x28701800                                             # the favorites: their own names, the first one empty
+    for i in range(8):
+        mu.mem_write(obj + 0x150 * i + 1, (b"Weeper" if i else b"") + bytes(8))
+    saved = [(a, bytes(mu.mem_read(a, 8))) for a in (0x280B2DD8, 0x280B21D0, 0x280B20F0)]
+    mu.mem_write(0x280B2DD8, bytes.fromhex("00487047") + struct.pack("<I", obj))
+    mu.mem_write(0x280B21D0, bytes.fromhex("1161032313737047"))  # row i: the compressors' model i
+    mu.mem_write(0x280B20F0, bytes.fromhex("08207047"))
+    mu.mem_write(0x28188EB8 + 0x4F, bytes([1, 0, 0, 0]))
+    paint()
+    inked = lambda i: any(px(cell(i)[0] + k, cell(i)[1] + j) == grey_ink for j in range(80, 132) for k in range(4, 142))
+    assert inked(1) and not inked(0), "the favorites' preview not by their own names"
+    for a, code in saved:
+        mu.mem_write(a, code)
+    mu.mem_write(0x28188EB8 + 0x4F, bytes([3, 0, 0, 0]))
+    mu.mem_write(0x28188EB8 + 0x43, bytes([2]))                  # back in the models, five of them: no leftovers
+    for i in range(5):
+        mu.mem_write(models + 0x30 * i, struct.pack("<I", 0x28700800 + 32 * i))
+    for i in range(5, 8):
+        mu.mem_write(models + 0x30 * i + 0x2A, bytes(1))
+    x, y = cell(7)
+    for k in range(20, 40):
+        mu.mem_write(FB0 + 2 * ((y + k) * 800 + x + 90), struct.pack("<H", white))
+    paint()
+    assert not any(px(x + k, y + j) for j in range(0, 134, 3) for k in range(0, 146, 3)), "a name left in an empty place"
+    assert not any(px(x + 90, y + k) for k in range(20, 40)), "a name left in an empty place"
     print("model grid: bar, rail and eight cards; unchanged by a second paint, repaired after the stock; list restores")
 
 
@@ -1040,7 +1148,129 @@ def list_dials(segs):
         event(0)
         mu.mem_write(models, bytes(4))
         assert (f.word(value), f.word(slider), f.word(line + 8)) == stock, f"turn {turn}: not as the stock again"
+    event(1)
+    reached = []
+    mu.hook_add(UC_HOOK_CODE, lambda *a: reached.append(1), begin=0x2808E574, end=0x2808E575)
+    mu.mem_write(0x2808E574, bytes.fromhex("06b070bd"))        # the stock body: its frame popped, nothing drawn
+    for ml, widget, drawn in ((1, 0x281B9518, False), (1, 0x281B953C, True), (0, 0x281B9518, True)):
+        mu.mem_write(lp.VA + lp.ML_ON_AT, struct.pack("<I", ml))
+        reached.clear()
+        mu.ctl_flush_tb()
+        f.call(lp.VA + lp.HOOKS["picture"][1], FB0, 0, widget, count=100_000)
+        assert bool(reached) == drawn, ("the meter's scale", ml, hex(widget), reached)
     print("model list knobs: lifted and drawn as dials while shown, stock after")
+
+
+def joystick(segs):
+    """The grid's and the preset list's keys: what the stock routine is given, and the choice it is given it with."""
+    f = Floor(segs, True)
+    mu = f.mu
+    view, event, count = 0x28188EB8, 0x28700000, 0x2814781C
+    got = []
+    keys_at = {0x280CB230: lp.KEYS_AT, 0x280D0F8C: lp.PKEYS_AT}
+    state = lambda: (mu.mem_read(view + 0x43, 1)[0], f.word(view + 0x54), mu.mem_read(view + 0x49, 1)[0])
+
+    blocked = set()
+
+    def stock(m, address, size, _):
+        e = bytes(m.mem_read(m.reg_read(UC_ARM_REG_R0), 8))
+        got.append((e[1], f.word(m.reg_read(UC_ARM_REG_R0) + 4), state()[1], state()[2]))
+        if address == 0x280CB230 and e[1] in (8, 9) and e[1] not in blocked:
+            col, chosen = state()[0], state()[1]
+            step = -1 if e[1] == 8 else 1
+            if col == 1:
+                m.mem_write(view + 0x51, bytes([(m.mem_read(view + 0x51, 1)[0] + step) & 255]))
+            elif col in (2, 6) and chosen + step >= 0:
+                m.mem_write(view + 0x54, struct.pack("<I", chosen + step))
+
+    for at in keys_at:                                          # the stock routines: only watched here
+        mu.mem_write(at, bytes.fromhex("7047"))
+        mu.hook_add(UC_HOOK_CODE, stock, begin=at, end=at + 1)
+    mu.mem_write(0x281043E8, bytes.fromhex("7047"))             # the selected block: DSP 0
+    mu.mem_write(count, bytes.fromhex("14207047"))              # twenty models
+    # a frame shown while a list is up takes its keys over, only from the stock's routine
+    mu.mem_write(lp.VA + 24, struct.pack("<I", OLD | 1))
+    for node, slot, routine, mine in ((0x28175358, 0x28188EDC, 0x280CB231, lp.KEYS_AT),
+                                      (0x28175370, 0x2818ADAC, 0x280D0F8D, lp.PKEYS_AT)):
+        for shown, before, after in ((0, routine, routine), (1, 0, 0), (1, 0x12345, 0x12345),
+                                     (1, routine, (lp.VA + mine) | 1)):
+            mu.mem_write(node, struct.pack("<I", shown))
+            mu.mem_write(slot, struct.pack("<I", before))
+            mu.mem_write(FB0, bytes(768000))
+            mu.ctl_flush_tb()
+            f.call(lp.VA + lp.PRESENT_AT, FB0, count=400_000_000)
+            assert f.word(slot) == after, (hex(slot), shown, hex(before), hex(f.word(slot)))
+        mu.mem_write(node, bytes(4))
+    grid = lambda on: mu.mem_write(lp.GRID_VALUE, struct.pack("<I", on))
+
+    def press(key, col, chosen=0, top=0, cat=3, type_=0, value=1, at=lp.KEYS_AT):
+        got.clear()
+        mu.mem_write(view + 0x43, bytes([col]))
+        mu.mem_write(view + 0x49, bytes([top]))
+        mu.mem_write(view + 0x4F, bytes([cat]))
+        mu.mem_write(view + 0x51, bytes([type_]))
+        mu.mem_write(view + 0x54, struct.pack("<I", chosen))
+        mu.mem_write(event, struct.pack("<4BI", 1, key, 0, 0, value))
+        mu.ctl_flush_tb()
+        f.call(lp.VA + at, event, view, count=2_000_000)
+        assert bytes(mu.mem_read(event, 8)) == struct.pack("<4BI", 1, key, 0, 0, value), "the event was changed"
+        return [g[0] for g in got]
+
+    up, down, left, right = 8, 9, 10, 11
+    grid(0)
+    for key in (up, down, left, right, 19):
+        assert press(key, 2, 5) == [key] and got[0][2] == 5, "the list's keys changed"
+    grid(1)
+    assert press(19, 2, 5) == [19] and press(down, 3) == [down] and press(left, 2, 5, value=2) == [left]
+    assert press(right, 0) == [right, right] and press(right, 0, cat=1) == [right] and press(down, 0) == [down]
+    assert press(down, 1) == [right] and press(up, 1) == []
+    assert press(left, 1, type_=1) == [up] and press(left, 1) == [left] and press(right, 1) == [down]
+    assert press(left, 2, 5) == [up] and press(left, 2, 4) == [left, left] and press(left, 2, 6, top=2) == [left, left]
+    assert press(right, 2, 5) == [down] and press(right, 2, 7) == []
+    assert press(up, 2, 2) == [left], "over the first line: the types"
+    assert press(up, 2, 6) == [up] and got[0][2:] == (3, 0), got            # the stock steps from 3 to 2
+    assert press(up, 2, 13, top=12) == [up] and got[0][2:] == (10, 8), got
+    assert press(down, 2, 1) == [down] and got[0][2:] == (4, 0), got        # to 5
+    assert press(down, 2, 5) == [down] and got[0][2:] == (8, 4), got        # from the lower line the grid scrolls a line
+    assert press(down, 2, 17, top=14) == [down] and got[0][2:] == (18, 14), got   # a short line below: its last model
+    assert press(down, 2, 19, top=12) == [] and press(down, 2, 16, top=12) == []
+    mu.mem_write(0x280B2DD8, bytes.fromhex("00207047"))        # the favorites: ten of them
+    mu.mem_write(0x280B20F0, bytes.fromhex("0a207047"))
+    assert press(left, 6, 3) == [up] and press(left, 6, 4) == [left] and press(up, 6, 2) == []
+    assert press(down, 6, 1) == [down] and got[0][2:] == (4, 0), got
+    assert press(up, 6, 6) == [up] and got[0][2:] == (3, 0), got
+    assert press(down, 6, 6) == [down] and got[0][2:] == (8, 4), got
+    assert press(down, 6, 9, top=4) == []
+    final = lambda: (state()[1], state()[2])
+    blocked.add(8)                                              # nothing offered before: left still gets out
+    assert press(left, 1, type_=2) == [up, left], "stuck in the types"
+    assert press(left, 2, 5) == [up, left, left], "stuck in the models"
+    assert press(left, 6, 5) == [up, left]
+    assert press(up, 2, 13, top=12) == [up, left] and final() == (13, 12), (got, final())     # put back, then types
+    assert press(up, 6, 6) == [up] and final() == (6, 0), final()
+    blocked.clear()
+    blocked.add(9)
+    assert press(down, 2, 5) == [down] and final() == (5, 0), final()       # nothing below: nothing moves
+    blocked.clear()
+    pv = 0x2818AD84
+    rows = 0x2818BDB8
+
+    def preset(key, row, number, mode=1):
+        got.clear()
+        for i in range(8):
+            mu.mem_write(rows + 0x30 * i + 0x18, bytes([1 if i == row else 3]))
+        mu.mem_write(pv + 0x59, bytes([number]))
+        mu.mem_write(pv + 0x6C, bytes([mode]))
+        mu.mem_write(event, struct.pack("<4BI", 1, key, 0, 0, 1))
+        mu.ctl_flush_tb()
+        f.call(lp.VA + lp.PKEYS_AT, event, pv, count=2_000_000)
+        return [g[0] for g in got], mu.mem_read(pv + 0x59, 1)[0]
+
+    assert preset(right, 1, 17) == ([down], 20) and preset(left, 5, 21) == ([up], 18)
+    assert preset(left, 1, 17) == ([left], 17) and preset(right, 5, 21) == ([right], 21)
+    assert preset(right, 1, 125) == ([right], 125) and preset(down, 1, 17) == ([down], 17)
+    assert preset(right, 0, 0, mode=0) == ([right], 0) and preset(right, 1, 17, mode=2) == ([right], 17)
+    print("joystick: grid and preset keys go to the neighbour on screen; the list's are the stock's")
 
 
 def screens(segs):
@@ -1283,5 +1513,6 @@ if __name__ == "__main__":
     model_grid(segs, os.environ.get("GRID_SHOT"))
     global_eq(segs, os.environ.get("GEQ_SHOT"))
     list_dials(segs)
+    joystick(segs)
     dials(segs, sys.argv[2] if len(sys.argv) > 2 else None)
     print("OK")
