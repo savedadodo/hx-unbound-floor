@@ -47,7 +47,7 @@
  * after they are drawn: the rectangle hook starts that clear under them.
  *
  * Global Settings also gets the lifted panel with purple dials (lp_gs in its layer node's show / hide handler pointer,
- * GS_ON).
+ * GS_ON). Bypass and Controller Assign (the home view with their title shown) get the same purple dials.
  *
  * On the home screen the selected block's picture (the installed build's block pictures, as on its tile) is drawn over
  * the title's category icon. A NAM block, or one without a picture, keeps the icon.
@@ -1059,7 +1059,15 @@ static void unthumb(u16 *fb, int n)
     const volatile u16 *src = (const volatile u16 *)thumbed[n];
     u16 *at = fb + THUMB_Y * 800 + THUMB_X;
     int s = *(volatile u16 *)(ICONS + 4);
+    int all = 0, same = 0;
     for (int j = 0; j < s && s <= 38; j++)
+        for (int i = 0; i < s; i++)
+            if (src[j * s + i]) {
+                all++;
+                same += at[j * 800 + i] == src[j * s + i];
+            }
+    /* under a quarter of it left: another screen is drawn there now, and a pixel like ours is not ours to erase */
+    for (int j = 0; 4 * same >= all && j < s && s <= 38; j++)
         for (int i = 0; i < s; i++)
             if (at[j * 800 + i] == src[j * s + i])
                 at[j * 800 + i] = 0;
@@ -1109,6 +1117,9 @@ __attribute__((used)) static void draw(u32 frame)
     int settings = R32(SETTINGS_NODE) & GS_ON;
     if (settings)
         page_number((u16 *)frame);
+    /* Bypass and Controller Assign are the home view under another title, the knob panel raised: dials there too */
+    if (R32(HOME_VIEW) == 1 && (R8(HOME_VIEW + 0x174a) == 1 || R8(HOME_VIEW + 0x177a) == 1))
+        settings = 1;                   /* drawn as on the settings: no title picture, purple dials */
     if (!settings && (!(R8(SCREEN0) & 1) || R32(HOME_VIEW) != 1 || R8(STATE60))) {
         for (int i = 0; i < 6; i++)             /* a menu leaves parts of the panel unpainted */
             if (DRAWN >> (8 * n + i) & 1)

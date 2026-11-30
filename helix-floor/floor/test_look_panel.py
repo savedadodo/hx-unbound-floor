@@ -518,6 +518,7 @@ def settings_knobs(segs):
     event(lp.GS_AT, 1, 0)
     assert f.word(value) == 411 and f.word(lp.VA + lp.GS_ON_AT) == 1, "not lifted on Settings"
     mu.mem_write(0x281753B8, struct.pack("<I", 1))
+    purple_dial = (22 << 10 | 14 << 5 | 28) ^ 1
     for i in range(6):
         s = SLIDERS + 0x5C * i
         mu.mem_write(s + 0x1C, struct.pack("<I", 0xB1B1B1))
@@ -531,6 +532,19 @@ def settings_knobs(segs):
     assert sum(p == purple for p in frame) > 500, "no purple dials on Settings"
     event(lp.GS_AT, 0, 0)
     assert f.word(value) == 398 and not f.word(lp.VA + lp.GS_ON_AT), "still lifted after Settings"
+    mu.mem_write(0x281753B8, bytes(4))                          # Bypass / Controller Assign: the home view, a title shown
+    mu.mem_write(HOME_VIEW, struct.pack("<I", 1))
+    for title, drawn in ((0x174A, True), (0x177A, True), (None, False)):
+        for at in (0x174A, 0x177A):
+            mu.mem_write(HOME_VIEW + at, bytes([at == title]))
+        mu.mem_write(FB0, bytes(768000))
+        mu.mem_write(lp.VA + 28, bytes(4))
+        mu.ctl_flush_tb()
+        f.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000)
+        frame = struct.unpack("<384000H", mu.mem_read(FB0, 768000))
+        assert (sum(p == purple_dial for p in frame) > 500) == drawn, ("assign", title)
+    mu.mem_write(HOME_VIEW, bytes(4))
+    mu.mem_write(0x281753B8, struct.pack("<I", 1))
     f.call(lp.VA + lp.PRESENT_AT, FB0, count=20_000_000)
     event(lp.GS_AT, 1, 0)                                       # and the other order: Settings shown before home hides
     event(lp.HANDLER_AT, 0, 0)
@@ -595,6 +609,13 @@ def thumbnails(segs):
     marked.clear()
     got = [v for row in run() for v in row]
     assert got.count(0x7FFF) == 1 and sum(v != 0 for v in got) == 1 and marked == [surf], (sum(v != 0 for v in got), marked)
+    mu.mem_write(SCREEN0, b"\x01")                             # another screen drawn over ours: pixels like ours stay
+    run()
+    other = [v if k % 11 == 0 else 0x18C6 for k, v in enumerate(art)]
+    for j in range(36):
+        mu.mem_write(FB0 + 2 * ((303 + j) * 800 + 8), struct.pack("<36H", *other[36 * j:36 * j + 36]))
+    mu.mem_write(SCREEN0, b"\x00")
+    assert [v for row in run() for v in row] == other, "erased dots of another screen"
     mu.mem_write(HOME_VIEW, struct.pack("<I", 0))
     mu.mem_write(FB0, bytes(768000))
     assert not any(v for row in run() for v in row), "drawn on another screen"
