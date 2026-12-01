@@ -153,6 +153,23 @@ def main(path):
         assert u.bar(fb, *G)[0] == 0 and u.bar(fb, *M)[0] == 0
     print("home: meters under the guitar input and the main output only")
 
+    moved = Unit(segs)                                    # another preset: the output tile sits higher
+    moved.mu.mem_write(OLD, old)
+    moved.put(im.VA + im.OLD_PRESENT_AT, OLD | 1)
+    moved.put(im.VA + im.OLD_TICK_AT, OLD | 1)
+    moved.home()
+    moved.tile(6, 18, 241)
+    for fb in FBS:
+        moved.present(fb)
+    for fb in FBS:                                        # the stock repaints the old card, not the bar under it
+        moved.mu.mem_write(fb + 2 * 800 * 217, bytes(2 * 800 * 48))
+    moved.tile(6, 18, 211)
+    moved.present(FB0)
+    for fb in FBS:
+        assert moved.blank(fb, 748, 269, 48, 5), "bar left where the tile was"
+    assert moved.bar(FB0, *M)[0] == 0
+    print("a tile that moved: no bar left behind")
+
     full = 0x7FFFFF00
     u.tick(1, main=full >> 6, guitar=full >> 1)           # -36 dB main, -6 dB guitar
     regions = ((0x10000000, 0x100000), (0x20000000, 0x10000), (0x28000000, 0x2000000))

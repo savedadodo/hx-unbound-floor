@@ -2860,6 +2860,8 @@ static u32 picture_of_selected(int *side)
 
 /* another screen or none: black what is still our picture (what the stock drew over it stays), and on the home view's
  * menus ask for the stock icon again */
+FAR static int empty_selected(void);
+
 static void unthumb(u16 *fb, int n)
 {
     if (!thumbed[n])
@@ -2874,8 +2876,11 @@ static void unthumb(u16 *fb, int n)
                 all++;
                 same += at[j * 800 + i] == src[j * s + i];
             }
-    /* under a quarter of it left: another screen is drawn there now, and a pixel like ours is not ours to erase */
-    for (int j = 0; 4 * same >= all && j < s && s <= 38; j++)
+    /* under a quarter of it left off the home screen: another screen is drawn there now, and a pixel like ours is not
+     * ours to erase. With an empty block chosen on the home screen it is that title's hand icon drawn over ours: the
+     * rest of ours shows round it, so goes */
+    int home = R32(HOME_VIEW) == 1 && empty_selected();
+    for (int j = 0; (home || 4 * same >= all) && j < s && s <= 38; j++)
         for (int i = 0; i < s; i++)
             if (at[j * 800 + i] == src[j * s + i])
                 at[j * 800 + i] = 0;
@@ -3269,6 +3274,10 @@ __attribute__((used)) static void draw(u32 frame)
             strips((u16 *)frame, n, MERGED, merge_clear != 0);
             if (merge_clear)
                 merge_clear--;
+            if (!merging) {                 /* left while we drew (the key's task): over the screen it cleared, */
+                repaint(1);                 /* so cleared and asked for again */
+                REPAINT(1, 0);
+            }
             timed(began);
             return;
         } else if (R32(HOME_VIEW) != 1 || !merge_chosen()) {

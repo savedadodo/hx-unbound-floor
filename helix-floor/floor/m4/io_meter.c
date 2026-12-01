@@ -134,6 +134,10 @@ static void put(int k, int x, int y, int w, int h, int ax, int ay, int source)
     if (p->x != x || p->y != y || p->source != source || !p->w) {
         p->valid = 0;
         __asm__ volatile("" ::: "memory");
+        if (p->w) {                     /* the tile moved (another preset): its old bar off both frames */
+            wipe((volatile u16 *)FB0, k);
+            wipe((volatile u16 *)(FB0 + FB_SIZE), k);
+        }
         p->x = (u16)x, p->y = (u16)y, p->w = (u8)w, p->h = (u8)h;
         p->ax = (u16)ax, p->ay = (u16)ay, p->source = (u8)source;
         __asm__ volatile("" ::: "memory");
