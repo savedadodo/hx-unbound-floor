@@ -10,7 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "m4", "io_meter.c")
 BIN = os.path.join(HERE, "m4", "io_meter.bin")
 SYMS = os.path.join(HERE, "m4", "io_meter.json")      # the data's addresses, for the loader's status
-VA = 0x29E30000                 # SDRAM beside the trial's copy stub: checked free by the loader
+VA = 0x29F70000                 # SDRAM under the header's font; above the block pictures' cache (0x29a00000..0x29f00000)
 LIMIT = 0x2000
 PRESENT_AT, OLD_PRESENT_AT, TICK_AT, OLD_TICK_AT = 0, 4, 8, 12
 

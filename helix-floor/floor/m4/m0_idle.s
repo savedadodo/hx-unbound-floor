@@ -1,10 +1,14 @@
 @ Audio core (Cortex-M0) hooks: keep I2S receiving while the PC has no audio stream.
 @
-@ RAM trial on a Floor (v3.80), for the level meters (io_meter.c). Assembled for cortex-m0 and written to the unused
-@ 0x200066d0: the word at 0x200034b4 (the stream start's mutex take) becomes `bl pre` (0xf003 0xf90c), and the USB audio
-@ context's I2S stop pointer (0x20006b5c) becomes `idle`, 0x200066f4 | 1. Idle receive starts after the next PC stream
-@ closes. A build would have to start it at audio start-up instead. Its loader and emulator test need a RAM snapshot of
-@ the owner's unit and are not part of the repository.
+@ For the level meters (io_meter.c). On a Floor v3.80, assembled for cortex-m0 into the unused 0x200066d0 (the audio
+@ core's zeroed data begins at 0x20006800):
+@ - the word at 0x200034b4 (the stream start's mutex take) becomes `bl pre`;
+@ - the I2S stop pointer the audio start-up gives the USB audio context (the literal at 0x200009b8) becomes `idle`;
+@ - the audio start-up's last two instructions at 0x200009a6 (movs r0, #1; add sp, #12) become `bl boot`, which does
+@   both after starting the idle receive.
+@ look_boot.py builds it and stage_look.py puts it in an image (installed and soaked on a Floor with all three,
+@ 2026-12-01). Its emulator test is test_look_boot.py; the RAM trial's loader needs a snapshot of the owner's unit
+@ and is not part of the repository.
         .syntax unified
         .thumb
         .text
@@ -30,6 +34,7 @@ pre:                            @ in place of start()'s mutex take; r0 = r4 = US
 
         .balign 4
         .global idle
+        .thumb_func
 idle:                           @ in place of the context's I2S stop pointer (called at the end of stop())
         push {r4, lr}
         ldr r3, =0x200045c9
@@ -57,4 +62,15 @@ idle:                           @ in place of the context's I2S stop pointer (ca
         ldr r3, =0x20004569     @ I2S start
         blx r3
         pop {r4, pc}
+
+        .global boot
+        .thumb_func
+boot:                           @ the end of the audio start-up: start the idle receive, then return as it would have
+        push {r4, lr}
+        bl idle
+        pop {r4}
+        pop {r3}                @ back to the start-up's own pop {r4, r5, pc}
+        add sp, #12
+        movs r0, #1
+        bx r3
         .pool
