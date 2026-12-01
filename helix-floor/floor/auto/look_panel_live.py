@@ -55,7 +55,10 @@ PAINTS = ((MODELS_SLOT, MODELS_PAINT, MODELS_VIEW, lp.MODELS_AT, lp.OLD_MODELS_A
           (ML_SLOT, ML_STOCK, None, lp.ML_AT, lp.OLD_ML_AT))
 # the two lists' key routines: the module takes these over itself while a list shows (empty until one has); `off` puts
 # the stock's back
-KEY_SLOTS = ((KEYS_SLOT, KEYS_STOCK, lp.KEYS_AT), (PKEYS_SLOT, PKEYS_STOCK, lp.PKEYS_AT))
+POST_LITERAL = 0x2808B66C                               # the UI event post's trampoline (ldr.w pc, [pc]; .word)
+HKEYS_SLOT, HKEYS_STOCK = 0x2818C248, 0x280D5215        # the home view's key routine
+KEY_SLOTS = ((KEYS_SLOT, KEYS_STOCK, lp.KEYS_AT), (PKEYS_SLOT, PKEYS_STOCK, lp.PKEYS_AT),
+             (HKEYS_SLOT, HKEYS_STOCK, lp.HKEYS_AT))
 PROBE_AT = 0x1008C484                                   # fe_pre's PROBE0 in the installed build (aee26983)
 PROBE_OLD = PROBE_NEW = 180 * 1600 + 300           # 180 lies between these closer rows too
 RELAY = 0x29F02300                                      # the repositioning stub, free SDRAM
@@ -323,6 +326,8 @@ def switch(p, pk, mode, code, read_local, saved=None):
     handler, mine = word(pk, slot), (lp.VA + lp.HANDLER_AT) | 1
     paint_slot, painting = slot - 4, (lp.VA + lp.HOME_AT) | 1       # the node's paint, beside its handler
     paint = word(pk, paint_slot)
+    post, posting = word(pk, POST_LITERAL), (lp.VA + lp.POST_AT) | 1
+    assert pk.read(POST_LITERAL - 4, 4) == LDR_PC, "the event post's entry is not the expected trampoline"
     paints = [word(pk, at) for at, *_ in PAINTS]
     for at, _, view, *_ in PAINTS:
         assert view is None or word(pk, at + 8) == view, f"not the expected view's node at {at:#x}"
@@ -344,6 +349,8 @@ def switch(p, pk, mode, code, read_local, saved=None):
         assert 0x10000000 <= paint < 0x10100000 and paint & 1 and paint != painting, \
             f"unexpected home view paint {paint:#x}"
         code = bytearray(code)
+        assert 0x10000000 <= post < 0x10100000 and post & 1 and post != posting, f"unexpected event target {post:#x}"
+        struct.pack_into("<I", code, lp.OLD_POST_AT, post)
         struct.pack_into("<I", code, lp.OLD_HOME_AT, paint)
         struct.pack_into("<I", code, lp.SETTINGS_BYTES_AT, floor_poke.live()["dm_cfg"])
         struct.pack_into("<I", code, 24, present)
@@ -371,6 +378,7 @@ def switch(p, pk, mode, code, read_local, saved=None):
         p.patch_atomic(PRESENT_LITERAL, struct.pack("<I", ours))
         p.patch_atomic(slot, struct.pack("<I", mine))
         p.patch_atomic(paint_slot, struct.pack("<I", painting))
+        p.patch_atomic(POST_LITERAL, struct.pack("<I", posting))
         for at, _, _, mine_at, _ in PAINTS:
             p.patch_atomic(at, struct.pack("<I", (lp.VA + mine_at) | 1))
         reposition(p, pk, moves)
@@ -395,7 +403,14 @@ def switch(p, pk, mode, code, read_local, saved=None):
     if paint == painting:
         old_paint = struct.unpack("<I", read_local(p, pk, lp.VA + lp.OLD_HOME_AT, 4))[0]
         assert 0x10000000 <= old_paint < 0x10100000 and old_paint & 1, f"the saved paint is not sane: {old_paint:#x}"
+    old_post = None
+    if post == posting:
+        old_post = struct.unpack("<I", read_local(p, pk, lp.VA + lp.OLD_POST_AT, 4))[0]
+        assert 0x10000000 <= old_post < 0x10100000 and old_post & 1, f"the saved event target is not sane: {old_post:#x}"
     pk.screen()
+    if old_post is not None:                            # first: events stop coming through the module
+        p.patch_atomic(POST_LITERAL, struct.pack("<I", old_post))
+        pk.screen()
     if old_paint is not None:
         p.patch_atomic(paint_slot, struct.pack("<I", old_paint))
         pk.screen()

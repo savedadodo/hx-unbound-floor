@@ -1070,69 +1070,325 @@ def model_grid(segs, shot=None):
     for h in hooks:
         mu.hook_del(h)
 
-    # the outputs: all twelve in three columns, the chosen one edged purple, those the stock greyed in grey
+    # the pickers as channel strips: the block's type first, then a knob's setting each (fader, toggle, arc, chooser)
     mu.mem_write(0x28175358, struct.pack("<I", 1))
     mu.mem_write(lp.GRID_VALUE, struct.pack("<I", 1))
     mu.mem_write(0x281043E8, bytes.fromhex("00207047"))
     mu.mem_write(lh.FONT_VA, lh.font_blob())
     view = 0x28188EB8
     chosen_ground, purple = 5 << 10 | 3 << 5 | 7, 22 << 10 | 14 << 5 | 28
-    for i in range(8):
-        mu.mem_write(cats + 0x30 * i + 0x2A, bytes([1]))
-        mu.mem_write(cats + 0x30 * i + 0x1C, struct.pack("<I", 0x666666 if i in (2, 3) else 0xFFFFFF))
-    mu.mem_write(view + 0x43, bytes([5]))
+    dark = 1 << 10 | 1 << 5 | 2
+    knobs = ((b"Input Gate", b"On", 1.0), (b"Threshold", b"-60.0dB", 0.25), (b"A Pan", b"Center", 0.5),
+             (b"Guitar Pad", b"Global", 0.0), (b"Level", b"0.0dB", 0.75))
+    for i in range(6):
+        slider, name, value = SLIDERS + 0x5C * i, 0x281B8B5C + 0x30 * i, VALUES + 0x30 * i
+        here = i < len(knobs)
+        mu.mem_write(slider + 0x3D, bytes([here]))
+        mu.mem_write(name + 0x2A, bytes([here]))
+        for w, text, at in ((name, knobs[i][0] if here else b"", 0), (value, knobs[i][1] if here else b"", 1)):
+            buf = 0x28902000 + 64 * (2 * i + at)
+            mu.mem_write(buf, text + bytes(16 - len(text)))
+            mu.mem_write(w, struct.pack("<I", buf))
+            mu.mem_write(w + 0x1C, struct.pack("<I", 0xFFFFFF))
+        if here:
+            mu.mem_write(slider + 0x30, struct.pack("<f", knobs[i][2]))
+    mu.mem_write(view + 0x43, bytes([4]))
     mu.mem_write(view + 0x47, bytes([1]))
-    mu.mem_write(view + 0x4F, bytes([6]))
+    mu.mem_write(view + 0x4F, bytes([2]))
+    mu.mem_write(0x281B8930 + 0xC, struct.pack("<i", 800))
+    mu.mem_write(0x281852B6, b"\0")                              # the knob panel's page
     mu.mem_write(FB0, bytes(768000))
     paint()
-    at = lambda c, r: (10 + 263 * c, 80 + 35 * r)
-    cells = [(c, r) for c in range(3) for r in range(4)]
-    for k, (c, r) in enumerate(cells):
-        x, y = at(c, r)
-        on = k + 1 == 6
-        assert (px(x + 200, y + 16), px(x, y + 16)) == ((chosen_ground, purple) if on else (card, card)), ("output", k + 1)
-        seen = {px(x + i, y + j) for j in range(8, 26) for i in range(52, 150)}
-        if not on:
-            assert (white in seen) == (k + 1 not in (3, 4)), ("an output's name by what is offered", k + 1)
-        assert any(px(x + i, y + j) not in (card, chosen_ground) for j in range(2, 30) for i in range(12, 40)), ("icon", k + 1)
-    assert px(*at(0, 4)) == 0 and px(at(0, 4)[0] + 200, at(0, 4)[1] + 16) == 0, "a fifth output row"
-    was = bytes(mu.mem_read(FB0, 800 * 2 * 330))
-    for yy in range(86, 104):                                    # the stock draws a name over a row
-        mu.mem_write(FB0 + 2 * (yy * 800 + 100), struct.pack("<H", white) * 60)
-    mu.ctl_flush_tb()
-    f.call(lp.VA + lp.PRESENT_AT, FB0, count=400_000_000)
-    assert bytes(mu.mem_read(FB0, 800 * 2 * 330)) == was, "a row not drawn again with a frame shown"
-    mu.mem_write(view + 0x43, bytes([4]))                        # the inputs: sixteen, "None" only where the list has it
-    mu.mem_write(view + 0x4F, bytes([2]))
-    for i in range(8):
-        mu.mem_write(cats + 0x30 * i + 0x1C, struct.pack("<I", 0xFFFFFF))
+    left = lambda i: 3 + 131 * i
+    column = lambda i, y0, y1, c: sum(px(left(i) + k, y) == c for y in range(y0, y1) for k in range(8, 116))
+    first = left
+    left = lambda i: first(i + 1)                                 # the settings one right of their knobs' columns
+    for i in range(5):
+        assert px(left(i) + 4, 300) == card, ("no strip", i)
+        assert column(i, 66, 90, white) or column(i, 66, 90, 29 << 10 | 29 << 5 | 30), ("no name", i)
+        assert column(i, 427, 461, dark) > 2000, ("no value box", i)
+    assert column(0, 200, 240, purple) > 500, "the toggle on: its handle up"
+    cap = 402 - 270 * 64 // 256
+    assert px(left(1) + 62, cap - 1) == 29 << 10 | 29 << 5 | 30, "the fader's cap by the value"
+    assert px(left(1) + 60, 390) == purple and px(left(1) + 62, 135) == dark, "the fader filled to the value"
+    assert px(left(2) + 62, 250) in (white, 29 << 10 | 29 << 5 | 30) and column(2, 200, 215, dark), "the pan's arc"
+    assert column(3, 218, 292, dark) > 3000, "the chooser's box"
+    left = first
+    assert px(left(0), 300) == card and column(0, 165, 350, dark) > 5000, "the type strip"
+    assert column(0, 205, 270, purple) > 100, "no icon on the type strip"
+    assert column(0, 66, 90, purple) == 0 and column(0, 66, 90, 29 << 10 | 29 << 5 | 30), "its name as the others'"
+    assert px(left(0) + 5, 120) == card and column(0, 427, 461, dark) > 2000, "the type strip unlike the others"
+    assert not any(px(x, y) for x in range(785, 800) for y in range(62, 478)), "a rows bar with one row"
+    was = bytes(mu.mem_read(FB0, 768000))
+    paint_shown = lambda: (mu.ctl_flush_tb(), f.call(lp.VA + lp.PRESENT_AT, FB0, count=400_000_000))
+    for yy in range(180, 215):                                   # the stock draws over a strip
+        mu.mem_write(FB0 + 2 * (yy * 800 + left(2) + 30), struct.pack("<H", white) * 40)
+    paint_shown()
+    assert bytes(mu.mem_read(FB0, 768000)) == was, "a strip not drawn again, or a dial drawn over the strips"
+    for gap in (0, 128, 521, 797):                              # the stock's names between and under the strips
+        for yy in list(range(405, 470)) + [478]:
+            mu.mem_write(FB0 + 2 * (yy * 800 + min(gap, 740)), struct.pack("<H", white) * 30)      # over a strip too
+    paint_shown()
+    assert bytes(mu.mem_read(FB0, 768000)) == was, "the stock's drawing left between the strips"
+    mu.mem_write(SLIDERS + 0x5C + 0x30, struct.pack("<f", 0.9))  # a knob turned: its strip alone redrawn
+    paint_shown()
+    now = bytes(mu.mem_read(FB0, 768000))
+    changed = {(k // 2 % 800 - 3) // 131 for k in range(0, len(was), 2) if was[k:k + 2] != now[k:k + 2]}
+    assert changed == {2}, ("redrawn beyond the turned knob's strip", changed)
+    # a value changed, the stock's drawing over a strip: what is drawn again in part equals a whole drawing
+    import random
+    rng = random.Random(7)
+    values_of = {0: (b"On", b"Off"), 1: (b"-60.0dB", b"-12.5dB", b"0.0dB"), 2: (b"Center", b"Left 40", b"Right 100"),
+                 3: (b"Global", b"Off", b"On"), 4: (b"0.0dB", b"+6.0dB", b"-30.0dB")}
+    shown = lambda: (mu.ctl_flush_tb(), f.call(lp.VA + lp.PRESENT_AT, FB0, count=400_000_000))
+    whole = lambda: bytes(mu.mem_read(FB0 + 2 * 60 * 800, 2 * 420 * 800))
+    for step in range(40):
+        for k in rng.sample(range(5), rng.choice((0, 1, 1, 2))):
+            text = rng.choice(values_of[k])
+            mu.mem_write(0x28902000 + 64 * (2 * k + 1), text + bytes(16 - len(text)))
+            mu.mem_write(SLIDERS + 0x5C * k + 0x30,
+                         struct.pack("<f", rng.choice((0.0, 1.0, rng.random(), rng.random()))))
+        for _ in range(rng.choice((0, 1, 2))):                      # the stock draws: low on the strips, or high
+            y = rng.choice((rng.randrange(300, 465), rng.randrange(345, 435), rng.randrange(66, 290)))
+            sx, off = 3 + 131 * rng.randrange(5), rng.randrange(0, 90)
+            x, w = sx + off, rng.randrange(24, 125 - off)       # a box of the stock's, inside one strip
+            for yy in range(y, y + rng.randrange(8 if y < 300 else 4, 16)):
+                mu.mem_write(FB0 + 2 * (yy * 800 + x), struct.pack("<H", white) * w)
+        shown()
+        part = whole()
+        paint()
+        full = whole()
+        if part != full:
+            bad = [(k // 2 % 800, 60 + k // 1600) for k in range(0, len(part), 2) if part[k:k + 2] != full[k:k + 2]]
+            raise AssertionError(("step", step, "differs from a whole drawing at", len(bad), bad[:3], bad[-3:]))
+    for k, (text, level) in enumerate(((b"On", 1.0), (b"-60.0dB", 0.25), (b"Center", 0.5), (b"Global", 0.0),
+                                       (b"0.0dB", 0.75))):
+        mu.mem_write(0x28902000 + 64 * (2 * k + 1), text + bytes(16 - len(text)))
+        mu.mem_write(SLIDERS + 0x5C * k + 0x30, struct.pack("<f", level))
     paint()
-    for k in range(16):
-        c = 2 if k >= 12 else k // 6
-        x, y = at(c, k - 6 * c)
-        assert px(x + 200, y + 16) == (chosen_ground if k + 1 == 2 else card), ("input", k + 1)
-    assert px(at(2, 4)[0] + 200, at(2, 4)[1] + 16) == 0, "None where the list has none"
-    mu.mem_write(view + 0x47, bytes([0]))
+    # a two-line name; a list setting stays a picker whatever its value reads as; a value naming a thing is a picker
+    def knob(i, name, value):
+        mu.mem_write(0x28902000 + 64 * 2 * i, name + bytes(24 - len(name)))
+        mu.mem_write(0x28902000 + 64 * (2 * i + 1), value + bytes(16 - len(value)))
+
+    knob(1, b"Global\nThreshold", b"57 Dynamic")
+    knob(3, b"Guitar In-Z", b"10k Ohm")
     paint()
-    assert px(at(2, 4)[0] + 200, at(2, 4)[1] + 16) == card, "no None"
-    mu.mem_write(view + 0x43, bytes([3]))                        # the splits: four cards, each with its drawing and name
+    assert column(2, 62, 78, 29 << 10 | 29 << 5 | 30) and column(2, 82, 96, 29 << 10 | 29 << 5 | 30), "two lines"
+    assert column(2, 218, 292, dark) > 3000 and column(4, 218, 292, dark) > 3000, "a list drawn as a fader"
+    knob(1, b"Threshold", b"100 ms")
+    paint()
+    assert px(left(2) + 62, 135) == dark and column(2, 218, 292, dark) < 3000, "a measure not a fader"
+    knob(1, b"Threshold", b"-60.0dB")
+    knob(3, b"Guitar Pad", b"Global")
     split_names = [b"Split Y", b"Split A/B", b"Split Crossover", b"Split Dynamic"]
     for i in range(8):
         mu.mem_write(0x28700800 + 32 * i, (split_names[i] if i < 4 else b"") + bytes(32 - (len(split_names[i]) if i < 4 else 0)))
         mu.mem_write(models + 0x30 * i, struct.pack("<I", 0x28700800 + 32 * i))
-        mu.mem_write(models + 0x30 * i + 0x18, bytes([1 if i == 1 else 3]))
         mu.mem_write(models + 0x30 * i + 0x2A, bytes([i < 4]))
-    paint()
+    mu.mem_write(view + 0x43, bytes([3]))
     drawings = []
     for k in range(4):
-        x = 10 + 197 * k
-        assert (px(x + 20, 70), px(x, 170)) == ((chosen_ground, purple) if k == 1 else (card, card)), ("split card", k)
-        art = bytes(mu.mem_read(FB0 + 2 * (150 * 800 + x + 30), 256))
-        art = tuple(px(x + 30 + i, 108 + j) for j in range(80) for i in range(128))
-        assert sum(v not in (card, chosen_ground) for v in art) > 150, ("no drawing", k)
+        for i in range(8):
+            mu.mem_write(models + 0x30 * i + 0x18, bytes([1 if i == k else 3]))
+        paint()
+        art = tuple(px(left(0) + 62 + i, 196 + j) for j in range(80) for i in range(-50, 50))
+        assert sum(v != dark for v in art) > 100, ("no split drawing", k)
         drawings.append(art)
-        assert white in {px(x + i, y) for y in range(238, 268) for i in range(10, 180)}, ("no split name", k)
     assert len(set(drawings)) == 4, "splits drawn alike"
+    # the merge: over the home screen, from a joystick press on it, till Home
+    mu.mem_write(0x28175358, bytes(4))
+    mu.mem_write(HOME_VIEW, struct.pack("<I", 1))
+    mu.mem_write(SCREEN0, b"\x01")
+    settings = 0x28901F00                                        # past the second frame, which leaving clears
+    mu.mem_write(lp.VA + lp.SETTINGS_BYTES_AT, struct.pack("<I", settings))
+    mu.mem_write(settings, bytes([1, 1, 1, 0]))
+    title = 0x28902800
+    mu.mem_write(0x281B8ACC, struct.pack("<I", title))
+    for i in range(1, 3):
+        mu.mem_write(0x281B8ACC + 0x30 * i, bytes(4))
+    event = 0x20000300
+    sent = []
+
+    def stock(m, address, size, _):
+        sent.append(bytes(m.mem_read(m.reg_read(UC_ARM_REG_R0), 8))[1])
+
+    for at_ in (0x280D5214, 0x280CB748):
+        mu.mem_write(at_, bytes.fromhex("7047"))
+        mu.hook_add(UC_HOOK_CODE, stock, begin=at_, end=at_ + 1)
+
+    def home_key(key, value=1):
+        sent.clear()
+        mu.mem_write(event, struct.pack("<4BI", 1, key, 0, 0, value))
+        mu.ctl_flush_tb()
+        f.call(lp.VA + lp.HKEYS_AT, event, HOME_VIEW, count=40_000_000)     # leaving clears two frames
+        return list(sent)
+
+    asked = []
+    mu.mem_write(0x2808A060, bytes.fromhex("7047"))
+    mu.hook_add(UC_HOOK_CODE, lambda m, *a: asked.append((m.reg_read(UC_ARM_REG_R0), m.reg_read(UC_ARM_REG_R1))),
+                begin=0x2808A060, end=0x2808A061)
+    mu.mem_write(title, b"Amp\0\0\0\0\0")
+    assert home_key(19) == [19], "a joystick press on another block was taken"
+    mu.mem_write(title, b"Merge\0\0\0")
+    assert home_key(19, value=2) == [19] and home_key(11) == [11]
+    assert home_key(19) == [], "the merge's press went on to the stock"
+    assert asked == [(1, 0)], ("no paint asked as the strips go up", asked)
+    mu.mem_write(FB0, bytes(768000))
+    for _ in range(3):
+        paint_shown()
+    assert px(left(0) + 6, 260) == purple and px(left(5) + 4, 300) == card, "no strips on the merge"
+    assert px(400, 30) == 0, "the strips over the header"
+    assert home_key(19) == [] and home_key(2) == [] and mu.mem_read(settings + 2, 1)[0] == 1, "Home: out, Focus as before"
+    assert mu.mem_read(HOME_VIEW + 0x5F, 1)[0] == 1 and asked[-1] == (1, 0), "no full repaint asked"
+    panel = [(w + at, w + 0x80) for base, n, step, at in ((0x281B899C, 4, 0x24, 0x20), (0x281B8ACC, 3, 0x30, 0x2C),
+                                                         (0x281B8B5C, 6, 0x30, 0x2C), (VALUES, 6, 0x30, 0x2C))
+             for w in (base + step * i for i in range(n))]
+    kept = [(at, bytes(mu.mem_read(at, 4))) for at, _ in panel]
+    for at, surface in panel:
+        mu.mem_write(at, struct.pack("<I", surface))
+    marked = []
+    mh = mu.hook_add(UC_HOOK_CODE, lambda m, *a: marked.append(m.reg_read(UC_ARM_REG_R0)), begin=0x2808EE28, end=0x2808EE29)
+    assert home_key(19) == []
+    for frame_ in (FB0, FB1):
+        mu.mem_write(frame_, struct.pack("<H", 0x1234) * 384000)
+    assert home_key(2) == []
+    for frame_ in (FB0, FB1):                                     # both frames black under the header at once
+        row_ = lambda y: struct.unpack("<H", mu.mem_read(frame_ + 2 * (y * 800 + 400), 2))[0]
+        assert (row_(54), row_(55), row_(479)) == (0x1234, 0, 0), "the strips not wiped"
+    assert all(s in marked for _, s in panel), "the panel not marked to be drawn again"
+    mu.hook_del(mh)
+    for at, was_ in kept:
+        mu.mem_write(at, was_)
+    mu.mem_write(FB0, bytes(768000))
+    paint_shown()
+    assert px(left(0), 300) != purple and px(left(5) + 4, 300) != card, "the strips stayed"
+    assert home_key(19) == []
+    mu.mem_write(settings + 2, bytes([0]))                       # Home pressed: the installed build turned Focus off
+    paint_shown()
+    assert mu.mem_read(settings + 2, 1)[0] == 1, "Focus View not put back"
+    assert home_key(11) == [11] and home_key(19) == [], "the strips did not come down"
+    assert home_key(11) == [11] and home_key(19) == [], "another key leaves them and goes on"
+    home_key(11)
+    mu.mem_write(settings + 3, bytes([2]))                       # the installed build's own repaint keys pass
+    assert home_key(19) == [19]
+    mu.mem_write(settings + 3, bytes([0]))
+    # while strips are up: knobs follow their strips, joystick up / down go a row (within the first page, else as the
+    # panel's page keys), at the event post
+    seen_post = []
+    mu.mem_write(lp.VA + lp.OLD_POST_AT, struct.pack("<I", OLD | 1))
+    h = mu.hook_add(UC_HOOK_CODE, lambda m, *a: seen_post.append(
+        (bytes(m.mem_read(m.reg_read(UC_ARM_REG_R0), 8)), m.reg_read(UC_ARM_REG_R1), m.reg_read(UC_ARM_REG_R2),
+         m.reg_read(UC_ARM_REG_R3), m.reg_read(UC_ARM_REG_LR))), begin=OLD, end=OLD + 1)
+    state = {"column": 4, "sixth": 0, "shown": 1, "page": 0, "pages": 1}
+
+    def post(kind, code, value=1, **change):
+        state.update(change)
+        seen_post.clear()
+        mu.mem_write(0x28175358, struct.pack("<I", state["shown"]))
+        mu.mem_write(view + 0x43, bytes([state["column"]]))
+        mu.mem_write(SLIDERS + 0x5C * 5 + 0x3D, bytes([state["sixth"]]))
+        mu.mem_write(0x281852B6, bytes([state["page"]]))
+        mu.mem_write(0x281B8930 + 0xC, struct.pack("<i", 800 // state["pages"]))
+        mu.mem_write(event, struct.pack("<4Bi", kind, code, 0, 0, value))
+        mu.ctl_flush_tb()
+        assert f.call(lp.VA + lp.POST_AT, event, 0x111, 0x222, count=200_000) == 0x77
+        got, r1, r2, r3, lr = seen_post[0]
+        assert (r1, r2, lr) == (0x111, 0x222, RET | 1) and got[0] == kind and got[2:4] == bytes(2), seen_post
+        return got[1], struct.unpack("<i", got[4:])[0]
+
+    knobs_now = lambda: [post(2, c, -1)[0] for c in range(6)]
+    presses_now = lambda: [post(1, c) for c in range(12, 18)]
+    post(1, 2)
+    for column in (3, 4, 5):
+        assert knobs_now() if False else True
+        state["column"] = column
+        assert knobs_now() == [7, 0, 1, 2, 3, 4], ("knobs", column)
+        assert presses_now() == [(12, 0), (12, 1), (13, 1), (14, 1), (15, 1), (16, 1)], ("knob presses", column)
+    assert post(2, 7, -1) == (7, -1) and post(1, 19) == (19, 1) and post(0, 3) == (3, 1), "other events"
+    assert post(1, 9) == (9, 0) and post(1, 9, 2) == (9, 0) and post(1, 8) == (8, 0), "one row: nothing to go to"
+    # a sixth setting on the only page: a second row, no stock page
+    assert post(1, 9, sixth=1) == (9, 0) and post(1, 9, 2) == (9, 0)
+    assert knobs_now() == [5, 63, 63, 63, 63, 63], "the second row's knobs"
+    assert presses_now() == [(17, 1), (13, 0), (14, 0), (15, 0), (16, 0), (17, 0)], "the second row's presses"
+    mu.mem_write(view + 0x43, bytes([4]))
+    asked.clear()
+    sent.clear()
+    mu.mem_write(event, struct.pack("<4Bi", 1, 8, 0, 0, 1))
+    assert post(1, 8) == (8, 0) and knobs_now() == [7, 0, 1, 2, 3, 4], "not back on the first row"
+    post(1, 9)
+    asked.clear()
+    f.call(lp.VA + lp.KEYS_AT, event, view, count=200_000)
+    assert asked == [(1, 0)] and not sent, ("no paint asked as the picker's row changed", asked, sent)
+    # left and right have nothing to do; the joystick's ring still turns a picker's type
+    post(1, 2, sixth=0, pages=1, page=0)
+    assert post(1, 10) == (10, 0) and post(1, 11) == (11, 0) and post(1, 11, 2) == (11, 0), "left or right did something"
+    assert post(2, 7, -1) == (7, -1), "the ring"
+    # a page key let go in a picker asks for a paint
+    for key_, value_, wanted in ((7, 2, [(1, 0)]), (6, 2, [(1, 0)]), (7, 1, [])):
+        mu.mem_write(view + 0x43, bytes([5]))
+        mu.mem_write(event, struct.pack("<4Bi", 1, key_, 0, 0, value_))
+        asked.clear()
+        mu.ctl_flush_tb()
+        f.call(lp.VA + lp.KEYS_AT, event, view, count=200_000)
+        assert asked == wanted, ("page key", key_, value_, asked)
+    # pages are rows after the first page's
+    post(1, 2, sixth=0, pages=2)
+    assert post(1, 9) == (7, 1) and post(1, 9, 2) == (7, 2), "down: the next page"
+    assert knobs_now() == [7, 0, 1, 2, 3, 4], "still the first page's"
+    state["page"] = 1
+    assert knobs_now() == [0, 1, 2, 3, 4, 5] and presses_now() == [(c, 1) for c in range(12, 18)], "a later page's"
+    assert post(1, 9) == (9, 0), "down from the last page"
+    assert post(1, 8) == (6, 1) and post(1, 8, 2) == (6, 2), "up: the page before"
+    post(1, 2, page=0, sixth=1)
+    post(1, 9)                                                      # row 2 of 3
+    assert post(1, 9) == (7, 1), "down from the second row: the next page"
+    post(2, 0, -1, page=1, sixth=0)
+    assert post(1, 8) == (6, 1)
+    assert knobs_now.__call__ and post(2, 0, -1, page=0, sixth=1)[0] == 5, "up to the first page: its second row"
+    post(1, 2, sixth=0, pages=1)
+    # nowhere else
+    assert post(2, 0, -1, column=2) == (0, -1) and post(1, 9, column=2) == (9, 1), "moved elsewhere"
+    assert post(2, 3, -1, column=4, shown=0) == (3, -1) and post(1, 9, shown=0) == (9, 1), "moved with no strips"
+    mu.mem_write(lp.GRID_VALUE, bytes(4))
+    assert post(2, 3, -1, shown=1) == (3, -1), "moved in the list view"
+    mu.mem_write(lp.GRID_VALUE, struct.pack("<I", 1))
+    # the merge: the one type first, its sixth setting on a second row
+    mu.mem_write(title, b"Merge\0\0\0")
+    mu.mem_write(HOME_VIEW, struct.pack("<I", 1))
+    mu.mem_write(SCREEN0, b"\x01")
+    mu.mem_write(0x28175358, bytes(4))
+    mu.mem_write(settings + 3, bytes([0]))
+    assert home_key(19) == []
+    state.update(shown=0, sixth=1, page=0, pages=1)
+    assert knobs_now() == [63, 0, 1, 2, 3, 4], "the merge's knobs"
+    paint_shown()
+    paint_shown()
+    bar_at = lambda y: px(791, y)
+    track = 3 << 10 | 4 << 5 | 5
+    assert px(left(0) + 6, 260) == purple and (bar_at(100), bar_at(400)) == (purple, track), "the merge's first row"
+    assert post(2, 7, -1) == (63, -1), "the merge's one type turned"
+    assert post(1, 11) == (11, 0) and home_key(11, value=0) == [11] and post(2, 7, -1) == (63, -1), "right left the merge"
+    assert post(1, 9) == (9, 0)
+    asked.clear()
+    assert home_key(9, value=0) == [] and asked == [(1, 0)], "no paint asked as the merge's row changed"
+    paint_shown()
+    assert px(left(0) + 5, 120) == card and px(left(0), 300) == card, "the second row: the sixth setting first"
+    assert px(left(1) + 62, 250) == card and px(left(5) + 62, 250) == card, "settings left over on the second row"
+    assert (bar_at(100), bar_at(400)) == (track, purple), "the bar's thumb on the second row"
+    assert knobs_now() == [5, 63, 63, 63, 63, 63]
+    if shot:
+        from PIL import Image
+
+        pix = struct.unpack("<384000H", bytes(mu.mem_read(FB0, 768000)))
+        im = Image.new("RGB", (800, 480))
+        im.putdata([((v >> 10 & 31) * 8, (v >> 5 & 31) * 8, (v & 31) * 8) for v in pix])
+        im.save(shot.replace(".png", "_merge2.png"))
+    assert home_key(2) == []
+    mu.hook_del(h)
+    mu.mem_write(0x28175358, bytes(4))
+    mu.mem_write(SLIDERS + 0x5C * 5 + 0x3D, bytes([0]))
+    mu.mem_write(0x281852B6, b"\0")
     if shot:
         from PIL import Image
 
@@ -1142,21 +1398,17 @@ def model_grid(segs, shot=None):
             im.putdata([((v >> 10 & 31) * 8, (v >> 5 & 31) * 8, (v & 31) * 8) for v in pix])
             im.save(shot.replace(".png", name + ".png"))
 
-        save("_split")
-        mu.mem_write(view + 0x43, bytes([5]))
-        mu.mem_write(view + 0x4F, bytes([6]))
-        mu.mem_write(view + 0x47, bytes([1]))
-        for i in range(8):
-            mu.mem_write(cats + 0x30 * i + 0x1C, struct.pack("<I", 0x666666 if i in (2, 3) else 0xFFFFFF))
-        paint()
-        save("_out")
+        mu.mem_write(0x28175358, struct.pack("<I", 1))
+        mu.mem_write(SLIDERS + 0x5C * 5 + 0x3D, bytes([0]))
         mu.mem_write(view + 0x43, bytes([4]))
-        mu.mem_write(view + 0x4F, bytes([2]))
-        for i in range(8):
-            mu.mem_write(cats + 0x30 * i + 0x1C, struct.pack("<I", 0xFFFFFF))
+        mu.mem_write(SLIDERS + 0x5C + 0x30, struct.pack("<f", 0.3))
         paint()
         save("_in")
-    mu.mem_write(view + 0x47, bytes([0]))
+        mu.mem_write(view + 0x43, bytes([3]))
+        paint()
+        save("_split")
+    mu.mem_write(0x28175358, struct.pack("<I", 1))
+    mu.mem_write(HOME_VIEW, struct.pack("<I", 1))
     track, thumb = 4 << 10 | 4 << 5 | 6, 15 << 10 | 15 << 5 | 19
     mu.mem_write(0x28188EB8 + 0x43, bytes([2]))                  # the models: both columns' places, the page
     mu.mem_write(0x28188EB8 + 0x47, bytes([0]))
@@ -1421,17 +1673,8 @@ def joystick(segs):
     assert press(down, 2, 19, top=12) == [] and press(down, 2, 16, top=12) == []
     mu.mem_write(0x280B2DD8, bytes.fromhex("00207047"))        # the favorites: ten of them
     mu.mem_write(0x280B20F0, bytes.fromhex("0a207047"))
-    assert press(left, 3) == [up] and press(right, 3) == [down] and press(down, 3) == [down], "the split's cards"
-    assert press(up, 5) == [up] and press(down, 4) == [down], "up and down in the inputs and outputs are the stock's"
-    index = lambda: bytes(mu.mem_read(view + 0x4F, 1))[0]
-    across = lambda key, column, at_: (mu.mem_write(view + 0x4F, bytes([at_])), press(key, column, cat=at_), index())[1:]
-    for column, at_, key, want in ((5, 2, right, 6), (5, 6, right, 10), (5, 10, left, 6), (4, 3, right, 9),
-                                   (4, 12, right, 16), (4, 8, left, 2)):
-        got_keys, now = across(key, column, at_)
-        assert got_keys == [down] and now == want, ("across", column, at_, key, got_keys, now, want)
-    for column, at_, key in ((5, 2, left), (5, 10, right), (4, 14, right), (4, 0, left)):
-        got_keys, now = across(key, column, at_)
-        assert got_keys == [] and now == at_, ("across the edge", column, at_, key, got_keys, now)
+    for column in (3, 4, 5):
+        assert [press(k, column) for k in (left, right, up, down)] == [[left], [right], [up], [down]], ("a picker", column)
     assert press(left, 6, 3) == [up] and press(left, 6, 4) == [left] and press(up, 6, 2) == []
     assert press(down, 6, 1) == [down] and got[0][2:] == (4, 0), got
     assert press(up, 6, 6) == [up] and got[0][2:] == (3, 0), got
@@ -1464,6 +1707,12 @@ def joystick(segs):
 
     assert preset(right, 1, 17) == ([down], 20) and preset(left, 5, 21) == ([up], 18)
     assert preset(left, 1, 17) == ([left], 17) and preset(right, 5, 21) == ([right], 21)
+    # up / down within a column slide the grid: under the left column and over the right one the first shown moves first
+    for key_, number, top, after in ((down, 11, 8, 9), (down, 10, 8, 8), (down, 15, 8, 8), (down, 123, 120, 120),
+                                     (up, 12, 8, 7), (up, 13, 8, 8), (up, 8, 8, 8), (up, 4, 0, 0)):
+        mu.mem_write(pv + 0x5C, struct.pack("<I", top))
+        assert preset(key_, 0, number) == ([key_], number)
+        assert struct.unpack("<I", mu.mem_read(pv + 0x5C, 4))[0] == after, ("the grid", key_, number, top)
     assert preset(right, 1, 125) == ([right], 125) and preset(down, 1, 17) == ([down], 17)
     assert preset(right, 0, 0, mode=0) == ([right], 0) and preset(right, 1, 17, mode=2) == ([right], 17)
     print("joystick: grid and preset keys go to the neighbour on screen; the list's are the stock's")

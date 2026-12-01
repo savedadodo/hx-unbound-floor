@@ -152,7 +152,7 @@ __attribute__((naked, section(".text.entry"))) void entry(void)
     __asm__("b.w hook_text\n b.w hook_image\n b.w hook_rect\n b.w hook_size\n b.w hook_slider\n b.w lp_present\n"
             " .word 0\n .word 0\n .word 0\n .word 0\n b.w lp_handler\n .word 0\n .word 1\n b.w hook_fill\n b.w lp_picture\n b.w lp_presets\n .word 0\n b.w lp_settings\n .word 0\n b.w lp_models\n .word 0\n b.w lp_gs\n .word 0\n .word 0\n"
             " b.w lp_pl\n .word 0\n .word 0\n b.w lp_text\n .word 0\n b.w lp_ml\n .word 0\n .word 0\n b.w lp_keys\n .word 0\n b.w lp_pkeys\n .word 0\n"
-            " b.w lp_home\n .word 0\n .word 0\n");
+            " b.w lp_home\n .word 0\n .word 0\n b.w lp_post\n .word 0\n b.w lp_hkeys\n .word 0\n");
 }
 
 /* the home view's rows 90, 162, 234, 306 (72 apart) -> 88, 149, 211, 272. The first stays at 88 or lower: the header
@@ -379,6 +379,8 @@ FAR __attribute__((used)) static u32 lp_ml(u32 event, u32 shown, u32 view)
  * its place and sends the stock the keys it knows, with the choice moved first where one step is not enough. Keys 8 up,
  * 9 down, 10 left, 11 right; turning the joystick is another routine, one step at a time, left as it is. */
 enum { UP = 8, DOWN, LEFT, RIGHT };
+#define HOME_KEYS_SLOT 0x2818c248u      /* the home view's key routine */
+#define HOME_KEYS_STOCK 0x280d5215u
 #define SPLITS 3                        /* the model list's columns for the pickers of a split, an input and an output */
 #define INPUTS 4
 #define OUTPUTS 5
@@ -425,18 +427,20 @@ FAR static void move(u32 old, u32 event, u32 view, int key, u32 at, int from, in
  * the models). The types lie in the bar: left and right choose, down goes to the models. In the models the four keys go
  * to the neighbouring card; left of the first column are the categories, over the first line of the list the types.
  * The favorites move the same way, with no types over them */
-FAR static void io_across(u32 old, u32 event, u32 view, int outputs, int key);
+static u32 slid __attribute__((section(".data"))) = 0;    /* the strips' row changed with no stock page to turn */
 
 FAR __attribute__((used)) static void lp_keys(u32 event, u32 view)
 {
     u32 old = KEYS_STOCK;
     int key = R8(event + 1), col = R8(view + 0x43);
-    if (GRID && R32(event + 4) == 1 && (col == INPUTS || col == OUTPUTS) && (key == LEFT || key == RIGHT)) {
-        io_across(old, event, view, col == OUTPUTS, key);
+    if (slid) {
+        slid = 0;
+        ((void (*)(int, int))0x2808a061)(1, 0);
         return;
     }
-    if (GRID && R32(event + 4) == 1 && col == SPLITS && (key == LEFT || key == RIGHT)) {
-        send(old, event, view, key == LEFT ? UP : DOWN, 1);
+    if ((key == 6 || key == 7) && R32(event + 4) == 2 && col >= SPLITS && col <= OUTPUTS) {
+        send(old, event, view, key, 1);         /* the panel's page keys: a paint can run between its widgets' change */
+        ((void (*)(int, int))0x2808a061)(1, 0); /* and the page's, leaving the old row's layout: ask for one after */
         return;
     }
     if (!GRID || R32(event + 4) != 1 || key < UP || key > RIGHT || (col > 2 && col != 6)) {
@@ -497,6 +501,13 @@ FAR __attribute__((used)) static void lp_pkeys(u32 event, u32 view)
 {
     u32 old = PKEYS_STOCK;
     int key = R8(event + 1), preset = R8(view + 0x59);
+    if (R32(event + 4) == 1 && R8(view + 0x6c) == 1 && (key == UP || key == DOWN)) {
+        int top = (int)R32(view + 0x5c), place = preset - top;      /* the first preset shown; this one's place */
+        if (key == DOWN && place == 3 && top < 120)                 /* under the left column: the grid slides, */
+            R32(view + 0x5c) = (u32)top + 1;                        /* the choice staying in its column */
+        if (key == UP && place == 4 && top > 0)
+            R32(view + 0x5c) = (u32)top - 1;
+    }
     if (R32(event + 4) == 1 && R8(view + 0x6c) == 1 && (key == LEFT || key == RIGHT)) {
         int row = 0;
         while (row < 8 && !chosen(1, row))
@@ -522,6 +533,8 @@ FAR static void take_keys(void)
 {
     if ((R32(MODELS_NODE) & 1) && R32(KEYS_SLOT) == KEYS_STOCK)
         R32(KEYS_SLOT) = (VA + 128) | 1;
+    if (R32(HOME_VIEW) == 1 && R32(HOME_KEYS_SLOT) == HOME_KEYS_STOCK)
+        R32(HOME_KEYS_SLOT) = (VA + 164) | 1;
     if ((R32(PRESETS_NODE) & 1) && R32(PKEYS_SLOT) == PKEYS_STOCK)
         R32(PKEYS_SLOT) = (VA + 136) | 1;
 }
@@ -551,6 +564,10 @@ __attribute__((used)) static u32 recolour(u32 w, u32 h, u32 colour)
 #define CHOSEN C5(5, 3, 7)              /* the selected preset's */
 #define CHOSEN_EDGE C5(22, 14, 28)      /* its purple border */
 #define RAIL C5(5, 5, 7)                /* the selected setlist's pill */
+#define SECOND C5(13, 22, 31)           /* the B path's and the split drawings' blue */
+#define DARK C5(1, 1, 2)
+#define PALE C5(29, 29, 30)
+#define MUTED C5(12, 12, 14)
 
 #define PL_BAR 40                       /* the header's rows */
 #define SET_NUMBERS 0x2818b0acu         /* the setlists' numbers, 0x30 apart like their names */
@@ -1197,11 +1214,16 @@ NEAR static void enlarge(u16 *p, const volatile u16 *src, u16 ground)
         }
 }
 
+static u32 clip_lo __attribute__((section(".data"))) = 0;      /* drawing leaves alone what lies outside these */
+static u32 clip_span __attribute__((section(".data"))) = 0xffffffffu;   /* bytes from clip_lo: whole rows */
+#define SHOWN(q) ((u32)(q) - clip_lo < clip_span)
+
 NEAR static void plain(u16 *p, int w, int h, u16 c)
 {
     for (int j = 0; j < h; j++, p += 800)
-        for (int i = 0; i < w; i++)
-            p[i] = c;
+        if (SHOWN(p))
+            for (int i = 0; i < w; i++)
+                p[i] = c;
 }
 
 static u16 ink __attribute__((section(".data"))) = C5(31, 31, 31);     /* the grid's letters now */
@@ -1221,7 +1243,7 @@ static int offered(u32 widget) { return (R32(widget + 0x1c) & 0xffffff) != 0x666
 NEAR static void glyph(u16 *p, const volatile u32 *bits, int wide, int rows, u16 ground)
 {
     for (int j = 0; j < rows; j++, p += 800, bits += (wide + 7) / 8)
-        for (int k = 0; k < wide; k++) {
+        for (int k = 0; SHOWN(p) && k < wide; k++) {
             int v = (int)(bits[k >> 3] >> 4 * (k & 7) & 15);
             if (v)
                 p[k] = blend(ground, ink, v);
@@ -1382,6 +1404,18 @@ NEAR static u32 marks(const volatile u16 *p, int w, int h)
     return v;
 }
 
+/* for a strip: every step-th row, every twenty-fourth pixel, so a box of the stock's drawn over it tells (its meter,
+ * values and sliders are far wider than that, and four rows high or more). Few reads: each costs far more than a
+ * write */
+NEAR static u32 watched(const volatile u16 *p, int h, int step)
+{
+    u32 v = 0;
+    for (int j = 0; j < h; j += step)
+        for (int k = 6; k < 124; k += 24)
+            v = v * 31 + p[j * 800 + k];
+    return v;
+}
+
 static u32 inked[2][8] __attribute__((section(".data"))) = { { 0 } };   /* each card's marks as we left it */
 
 /* the grid's cards, each anew when its model or choice changed or the stock drew over it (its black boxes, or old
@@ -1516,8 +1550,12 @@ FAR static void type_buttons(u16 *fb, int n)
     }
 }
 
+FAR static void label(u16 *fb, u32 s, int len, int cx, int y, int wide, u16 colour, u16 ground);
+
+FAR static void page_text(u16 *fb, int n, int fresh);
+
 /* the grid's title over the bar */
-FAR static void grid_bar(u16 *fb)
+FAR static void grid_bar(u16 *fb, int n)
 {
     bar(fb, BAR_ROWS - 1);
     mark(fb);
@@ -1528,6 +1566,8 @@ FAR static void grid_bar(u16 *fb)
     while (titles[k][length])
         length++;
     line_of(fb, (u32)titles[k], length, 44, 27, TOPBAR);
+    if (k)
+        page_text(fb, n, 1);
 }
 
 static void place_models(void);
@@ -1599,6 +1639,7 @@ FAR static void model_pills(u16 *fb, int first)
 /* the category column's pictures and names, those the stock marked to be drawn again: its paint does this only with
  * the joystick in that column, though it rewrites them (the rail scrolls back) on the way out of it */
 FAR static void places(u16 *fb);
+FAR static void label(u16 *fb, u32 s, int len, int cx, int y, int wide, u16 colour, u16 ground);
 
 FAR static void paint_rail(u32 canvas)
 {
@@ -1611,32 +1652,74 @@ FAR static void paint_rail(u32 canvas)
     ((void (*)(void))0x2808ee45)();
 }
 
-/* ---- the split, input and output pickers, as their own screens ------------------------------------------------- */
+/* ---- the input, output, split and merge settings as channel strips ------------------------------------------- */
 
 #define INPUT_NAMES 0x28082e00u         /* the stock's names of the inputs and outputs, 0x40 apart, by the picker's */
 #define OUTPUT_NAMES 0x28083240u        /* index (view +0x4f; 0 "None", where a path offers it) */
-#define SECOND C5(13, 22, 31)           /* the split drawings' blue */
-#define IO_ROWS 7
+#define NAMES 0x281b8b5cu               /* the knobs' name widgets, 0x30 apart like their values' */
+#define STRIP_Y 60
+#define STRIP_H 416
+#define MERGED 6                        /* strips() for the merge, which has no column */
 
-static u32 shown_[2][18] __attribute__((section(".data"))) = { { 0 } };     /* what each frame's row or card shows */
-static u32 left_[2][18] __attribute__((section(".data"))) = { { 0 } };      /* its marks as we left it */
-static u8 barred[2][18] __attribute__((section(".data"))) = { { 0 } };      /* the choices last seen unavailable */
+#define LOW 240                         /* the strip's row from which the stock draws over it: watched in bands */
+#define BAND 24
+#define BANDS ((STRIP_H - LOW + BAND - 1) / BAND)
+#define SLOW __attribute__((section(".far.data")))      /* in SDRAM: the fast memory is full */
+static u32 drew SLOW = 0;                           /* a strip was drawn this time */
+static u32 stripped[2][6] SLOW = { { 0 } };         /* each frame's strips: their value, */
+static u32 strip_look[2][6] SLOW = { { 0 } };       /* what of them a value does not change, */
+static u32 strip_up[2][6] SLOW = { { 0 } };         /* and their marks as we left them: above row LOW, */
+static u32 strip_band[2][6][BANDS] SLOW = { { { 0 } } };        /* and each band below */
+static u32 merging __attribute__((section(".data"))) = 0;                   /* the merge's strips are up */
+static u32 merge_view __attribute__((section(".data"))) = 0;                /* Focus View as it was then, + 1 */
+static u32 merge_clear __attribute__((section(".data"))) = 0;               /* frames still to be cleared */
+static u32 row_sub __attribute__((section(".data"))) = 0;      /* page 0's second row: its sixth setting's */
+static u32 row_extra __attribute__((section(".data"))) = 0;    /* page 0 has that row */
+static u32 row_key[2] __attribute__((section(".data"))) = { 0 };    /* what joystick up / down stand for, held */
 
-/* the index a column's first row has, and how many rows it has (inputs 6, 6, 4; outputs 4 each) */
-static int starts(int outputs, int c) { return outputs ? 1 + 4 * c : 1 + 6 * c; }
-static int rows_of(int outputs, int c) { return outputs ? 4 : c < 2 ? 6 : 4; }
+#define PAGE_BYTE 0x281852b6u           /* the knob panel's page, from 0 */
+#define PAGE_LEFT 6                     /* its keys */
+#define PAGE_RIGHT 7
+#define NO_KNOB 63                      /* a knob no routine acts on */
+#define STRIP_X(c) (3 + 131 * (c))
+#define BAR_X 791                       /* the rows' bar, right of the sixth strip */
 
-/* the choice index's column and row; "None" (0), where there is one, sits under the last column */
-static void place_of(int outputs, int index, int *c, int *r)
+FAR static int pages_now(void)
 {
-    if (!index) {
-        *c = 2, *r = rows_of(outputs, 2);
-        return;
+    int w = (int)R32(MARKER + 0xc);
+    return w >= 89 && w <= 400 ? (800 + w / 2) / w : 1;
+}
+
+#define REPAINT ((void (*)(int, int))0x2808a061)    /* the stock's keys ask for a paint with (1, 0) */
+
+/* the knob panel's widgets marked to be drawn again: the stock draws them only when they change */
+FAR static void panel_again(void)
+{
+    static const u32 sets[][4] = { { 0x281b899cu, 4, 0x24, IMAGE }, { 0x281b8accu, 3, 0x30, TEXT },
+                                   { NAMES, 6, 0x30, TEXT }, { VALUES, 6, 0x30, TEXT }, { TOP_RECTS, 2, 0x1c, RECT },
+                                   { SLIDERS, 6, 0x5c, SLIDER } };
+    ((void (*)(void))0x2808ee39)();
+    for (int k = 0; k < 6; k++)
+        for (u32 i = 0; i < sets[k][1]; i++) {
+            u32 w = sets[k][0] + sets[k][2] * i, surface = R32(w + SURFACE_AT[sets[k][3]]);
+            if (w < surface && surface <= w + 0x400)
+                ((void (*)(u32))0x2808ee29)(surface);
+        }
+    ((void (*)(void))0x2808ee45)();
+}
+
+/* the screen drawn whole from the next paint; down: from black, the strips having covered what the stock does not
+ * paint over. A key routine then asks for the paint (REPAINT, as the stock's keys do); with a frame shown one is under
+ * way, and the call, which takes a lock, is not made from there */
+FAR static void repaint(int down)
+{
+    if (down) {
+        merging = 0;
+        plain((u16 *)FB0 + (STRIP_Y - 5) * 800, 800, 480 - STRIP_Y + 5, 0);             /* both frames, under the */
+        plain((u16 *)(FB0 + FB_SIZE) + (STRIP_Y - 5) * 800, 800, 480 - STRIP_Y + 5, 0); /* header: as the installed */
+        panel_again();                                                                  /* build blanks them */
     }
-    *c = 2;
-    while (*c && index < starts(outputs, *c))
-        *c -= 1;
-    *r = index - starts(outputs, *c);
+    R8(HOME_VIEW + 0x5f) = 1;                   /* the stock draws everything */
 }
 
 static int icon_of(int outputs, int i)
@@ -1647,159 +1730,618 @@ static int icon_of(int outputs, int i)
         return i == 1 ? ICON_OUTS : i <= 4 ? ICON_PATH : i == 5 ? ICON_JACK : i == 6 ? ICON_XLR : i <= 8 ? ICON_SEND
                : i == 9 ? ICON_DIGITAL : ICON_USB;
     return i == 1 ? ICON_MULTI : i == 2 ? ICON_GUITAR : i == 3 ? ICON_AUX : i == 4 ? ICON_VARIAX : i == 5 ? ICON_MAGS
-           : i == 6 ? ICON_MIC : i <= 12 ? ICON_RETURN : i == 13 ? ICON_DIGITAL : ICON_USB;
+           : i == 6 ? ICON_MIC : i <= 12 ? ICON_RETURN : i == 13 ? ICON_DIGITAL : i <= 16 ? ICON_USB : ICON_NONE;
 }
 
-/* a split's drawing at (x, y): its first layer in `one`, the second in the blue, over ground */
-FAR static void split_draw(u16 *fb, int k, int x, int y, u16 one, u16 ground)
-{
-    for (int layer = 0; layer < 2; layer++) {
-        const volatile u32 *bits = split_art + (2 * k + layer) * (ART_H * ART_W / 16);
-        u16 colour = layer ? SECOND : one;
-        for (int j = 0; j < ART_H; j++, bits += ART_W / 16)
-            for (int i = 0; i < ART_W; i++) {
-                int v = (int)(bits[i >> 4] >> 2 * (i & 15) & 3);
-                if (v)
-                    fb[(y + j) * 800 + x + i] = blend(ground, colour, 5 * v);
-            }
-    }
-}
+static int root(int v);
 
-/* the four splits: a card each, its drawing and its name */
-FAR static void split_cards(u16 *fb, int n)
+/* drawing k (look_panel.py) at (x, y) in `colour` over `ground`; flip 1: mirrored, 2: upside down */
+FAR static void art_draw(u16 *fb, int k, int x, int y, u16 colour, u16 ground, int flip)
 {
-    for (int i = 0; i < 4; i++) {
-        u32 w = MODELS + 0x30 * i, s = R32(w), hash = 5381;
-        int x = 10 + 197 * i, y = 62, length = 0, width;
-        int there = R8(w + 0x2a) == 1 && s - 0x28000000 < 0x2000000;
-        int sel = there && R8(w + 0x18) == BOLD;
-        u16 ground = sel ? CHOSEN : CARD, edge = sel ? CHOSEN_EDGE : CARD;
-        if (there && R8(s) == 'S' && R8(s + 5) == ' ')              /* "Split ..." : the word is the title */
-            s += 6;
-        while (there && length < 16 && R8(s + length))
-            hash = hash * 33 + R8(s + length++);
-        volatile u16 *p = fb + y * 800 + x;
-        u32 now = (hash * 31 + ground) * 31 + there + 1;
-        if (shown_[n][i] == now && left_[n][i] == marks(p, 189, 224))
+    int w = art_w[k], h = art_h[k];
+    const u8 *p = art + art_at[k];
+    for (int at = 0; at < w * h;) {
+        int b = *p++, run = (b >> 4) + 1, v = b & 15;
+        if (!v) {
+            at += run;
             continue;
-        shown_[n][i] = now;
-        plain(fb + y * 800 + x, 189, 224, 0);
-        if (there) {
-            rounded(fb, x, y, 189, 224, ground, edge, 0);
-            split_draw(fb, i, x + 30, y + 46, sel ? CHOSEN_EDGE : C5(26, 27, 28), ground);
-            if (R32(FONT) == 0x3546414c) {
-                int fit = fits(s, length, 180, &width);
-                line_of(fb, s, fit, x + 94 - width / 2, y + 188, ground);
-                if (i == 2) {                                       /* the crossover's two sides, in their inks */
-                    static const char sides[2][3] = { "LO", "HI" };
-                    lettering = (u32)name_font;
-                    for (int k = 0; k < 2; k++) {
-                        ink = k ? SECOND : sel ? CHOSEN_EDGE : C5(26, 27, 28);
-                        line_of(fb, (u32)sides[k], 2, x + (k ? 138 : 32), y + 112, ground);
-                    }
-                    ink = C5(31, 31, 31);
-                    lettering = 0;
-                }
+        }
+        u16 c = blend(ground, colour, v);
+        for (; run--; at++) {
+            int i = at % w, j = at / w;
+            u16 *q = fb + (y + (flip & 2 ? h - 1 - j : j)) * 800 + x + (flip & 1 ? w - 1 - i : i);
+            if (SHOWN(q))
+                *q = c;
+        }
+    }
+}
+
+/* the text at s (len of it, or to its end or " (" if len < 0) in the small face, centred on cx, cut to wide */
+FAR static void label(u16 *fb, u32 s, int len, int cx, int y, int wide, u16 colour, u16 ground)
+{
+    int width;
+    if (R32(FONT) != 0x3546414c)
+        return;
+    if (len < 0)
+        for (len = 0; len < 30 && R8(s + len) && !(R8(s + len) == ' ' && R8(s + len + 1) == '('); len++)
+            ;
+    lettering = (u32)name_font;
+    len = fits(s, len, wide, &width);
+    ink = colour;
+    line_of(fb, s, len, cx - width / 2, y, ground);
+    ink = C5(31, 31, 31);
+    lettering = 0;
+}
+
+FAR static int holds(u32 s, const char *word)       /* word anywhere in the text at s */
+{
+    for (int k = 0; k < 30 && R8(s + k); k++) {
+        int j = 0;
+        while (word[j] && R8(s + k + j) == (u8)word[j])
+            j++;
+        if (!word[j])
+            return 1;
+    }
+    return 0;
+}
+
+FAR static int says(u32 s, const char *word)        /* the text at s is word */
+{
+    int j = 0;
+    while (word[j] && R8(s + j) == (u8)word[j])
+        j++;
+    return !word[j] && !R8(s + j);
+}
+
+#define KEEP 0xffffu                    /* slab()'s `under`: what is there already */
+
+/* a rounded box of colour c with an edge `t` wide, smooth corners of radius r (one of look_panel.py's) over `under`.
+ * The straight parts are rectangles; only the corners are mixed pixel by pixel */
+FAR static void slab(u16 *fb, int x, int y, int w, int h, int r, int t, u16 c, u16 edge, u16 under)
+{
+    u16 *p = fb + y * 800 + x;
+    const u8 *outer = corner_cover + corner_at[r], *inner = corner_cover + corner_at[r - t];
+    for (int j = 0; j < r; j++) {
+        u16 *top = p + j * 800, *bottom = p + (h - 1 - j) * 800;
+        if (!SHOWN(top) && !SHOWN(bottom)) {
+            outer += r;
+            continue;
+        }
+        for (int i = 0; i < r; i++) {
+            int a = *outer++;
+            int in = !t ? 15 : i < t || j < t ? 0 : inner[(j - t) * (r - t) + i - t];
+            if (!a && under == KEEP)
+                continue;
+            u16 over = !a ? 0 : in >= 15 ? c : !in ? edge : blend(edge, c, in);
+            if (under != KEEP) {                    /* one colour for the four corners' pixel */
+                over = !a ? under : a >= 15 ? over : blend(under, over, a);
+                if (SHOWN(top))
+                    top[i] = top[w - 1 - i] = over;
+                if (SHOWN(bottom))
+                    bottom[i] = bottom[w - 1 - i] = over;
+                continue;
+            }
+            for (int q = 0; q < 4; q++) {
+                u16 *at = (q & 2 ? bottom : top) + (q & 1 ? w - 1 - i : i);
+                if (SHOWN(at))
+                    *at = blend(*at, over, a);
             }
         }
-        left_[n][i] = marks(p, 189, 224);
     }
+    for (int low = 0; low < 2; low++) {                 /* between the corners, along the top and the bottom */
+        plain(p + (low ? h - t : 0) * 800 + r, w - 2 * r, t, edge);
+        plain(p + (low ? h - r : t) * 800 + r, w - 2 * r, r - t, c);
+    }
+    p += r * 800;
+    plain(p, t, h - 2 * r, edge);
+    plain(p + t, w - 2 * t, h - 2 * r, c);
+    plain(p + w - t, t, h - 2 * r, edge);
 }
 
-/* one input or output: its card, icon and name (cut before a bracket) */
-FAR static void io_row(u16 *fb, int n, int outputs, int i, int chosen)
+/* a round dot of radius r on what is there */
+FAR static void disc(u16 *fb, int cx, int cy, int r, u16 c)
 {
-    int c, r, length = 0;
-    place_of(outputs, i, &c, &r);
-    int x = 10 + 263 * c, y = 80 + 35 * r;
-    u32 s = (outputs ? OUTPUT_NAMES : INPUT_NAMES) + 0x40 * i;
-    int sel = i == chosen, can = !barred[outputs][i];
-    u16 ground = sel ? CHOSEN : CARD, edge = sel ? CHOSEN_EDGE : CARD;
-    volatile u16 *p = fb + y * 800 + x;
-    u32 now = (u32)(((outputs * 31 + i) * 31 + sel) * 31 + can) + 1;
-    if (shown_[n][i] == now && left_[n][i] == marks(p, 254, 33))
-        return;
-    shown_[n][i] = now;
-    plain(fb + y * 800 + x, 254, 33, 0);
-    rounded(fb, x, y, 254, 33, ground, edge, 0);
-    ink = !can ? C5(11, 11, 13) : C5(31, 31, 31);
-    u16 own = ink;
-    if (sel && can)
-        ink = CHOSEN_EDGE;
-    glyph(fb + (y + 2) * 800 + x + 12, picker_icons + icon_of(outputs, i) * ICON * 4, ICON, ICON, ground);
-    ink = own;
-    while (length < 30 && R8(s + length) && !(R8(s + length) == ' ' && R8(s + length + 1) == '('))
-        length++;
-    if (R32(FONT) == 0x3546414c) {
-        lettering = (u32)name_font;
-        line_of(fb, s, length, x + 52, y + 17, ground);
-        lettering = 0;
-    }
-    ink = C5(31, 31, 31);
-    left_[n][i] = marks(p, 254, 33);
+    slab(fb, cx - r, cy - r, 2 * r, 2 * r, r, 0, c, c, KEEP);
 }
 
-/* the inputs or outputs, all of them, in three groups. What the stock offers it tells only of the eight rows it holds:
- * those are noted as they are seen */
-FAR static void io_columns(u16 *fb, int n, int outputs, int fresh)
+/* an arrow pointing up or down, 32 wide, centred on cx */
+FAR static void chevron(u16 *fb, int cx, int y, int down, u16 c, u16 ground)
 {
-    int first = R8(KEYS_VIEW + 0x47), chosen = R8(KEYS_VIEW + 0x4f), last = outputs ? 12 : 16;
-    for (int i = 0; i < 8; i++) {
-        u32 w = CATEGORIES + 0x30 * i;
-        if (R8(w + 0x2a) == 1 && first + i <= last)
-            barred[outputs][first + i] = !offered(w);
-    }
-    if (fresh && R32(FONT) == 0x3546414c) {
-        static const char heads[2][3][14] = { { "Instrument", "Returns", "Digital" },
-                                              { "Main / path", "Analog / send", "Digital" } };
-        lettering = (u32)name_font;
-        ink = C5(17, 18, 20);
-        for (int c = 0; c < 3; c++) {
-            int length = 0;
-            while (heads[outputs][c][length])
-                length++;
-            line_of(fb, (u32)heads[outputs][c], length, 16 + 263 * c, 66, 0);
+    art_draw(fb, ART_CHEVRON, cx - 16, y, c, ground, down ? 2 : 0);
+}
+
+/* where a pan or a route stands: a smooth half ring from left over the top to right, lit from the middle to the value
+ * (0..256), and a needle */
+FAR static void arc_of(u16 *fb, int cx, int cy, int value, u16 colour)
+{
+    int at = value / 4;                             /* 0..64 over the half turn */
+    int n = 2 * at - 64, s = dial_sin[n < 0 ? -n : n], co = dial_sin[64 - (n < 0 ? -n : n)];    /* from the top */
+    for (int j = -48; j < 4; j++)
+        for (int i = -48; i < 48; i++) {
+            int hx = 2 * i + 1, hy = 2 * j + 1, v = hx * hx + hy * hy;      /* in half pixels */
+            if (v < 78 * 78 || v > 98 * 98)
+                continue;
+            int d = root(v / 4) * 2;                                        /* root() reaches 127 */
+            d += (d + 1) * (d + 1) <= v;
+            int a = (97 - d) * 8, b = (d - 79) * 8;
+            a = a < b ? a : b;
+            if (a <= 0)
+                continue;
+            u16 *q = fb + (cy + j) * 800 + cx + i;
+            int ax = hx < 0 ? -hx : hx;
+            int lit = (at < 30 || at > 34) && (n < 0) == (hx < 0) && hy < 0 && ax * co <= -hy * s;
+            if (SHOWN(q))
+                *q = blend(*q, lit ? colour : DARK, a > 15 ? 15 : a);
         }
-        ink = C5(31, 31, 31);
-        lettering = 0;
-    }
-    for (int i = !(first == 0 || chosen == 0); i <= last; i++)
-        io_row(fb, n, outputs, i, chosen);
+    for (int r = 0; r <= 34; r += 2)
+        disc(fb, cx + (n < 0 ? -r : r) * s / 16384, cy - r * co / 16384, 2, PALE);
+    disc(fb, cx, cy, 7, PALE);
 }
 
-/* the picker of column 3, 4 or 5 over frame n; fresh: after a stock paint, from a cleared screen */
-FAR static void picker(u16 *fb, int n, int column, int fresh)
+/* a switch: a pill, its round handle up and the pill lit when on */
+FAR static void toggle(u16 *fb, int cx, int y, int on, u16 colour)
 {
-    if (fresh) {
-        plain(fb + 55 * 800, 800, ML_TOP - 55, 0);
-        for (int i = 0; i < 18; i++)
-            shown_[n][i] = 0;
-    }
-    if (column == SPLITS)
-        split_cards(fb, n);
-    else
-        io_columns(fb, n, column == OUTPUTS, fresh);
+    u16 pill = on ? colour : DARK;
+    slab(fb, cx - 23, y, 46, 96, 23, on ? 0 : 2, pill, on ? colour : MUTED, CARD);
+    disc(fb, cx, y + (on ? 23 : 73), 17, on ? PALE : MUTED);
 }
 
-/* left and right in the inputs or outputs: the same row of the column beside. The stock steps to the next choice it
- * offers and applies it, so it is stood one before the wanted one and sent down */
-FAR static void io_across(u32 old, u32 event, u32 view, int outputs, int key)
+/* the value at v reads as a number with its unit ("100 ms"), not as a choice ("57 Dynamic") */
+FAR static int measured(u32 v)
 {
-    int index = R8(view + 0x4f), c, r, to = key == RIGHT ? 1 : -1;
-    place_of(outputs, index, &c, &r);
-    if (!index || c + to < 0 || c + to > 2)
+    int first = R8(v);
+    if (!((first >= '0' && first <= '9') || first == '-' || first == '+' || first == '['))
+        return 0;
+    for (int k = 0; k < 20 && R8(v + k); k++)
+        if (R8(v + k) == ' ') {
+            int n = 0;
+            while (R8(v + k + 1 + n) && n < 8)
+                n++;
+            return n <= 3;
+        }
+    return 1;
+}
+
+/* a fader at cx, its cap at the value (0..256) */
+FAR static void fader(u16 *fb, int cx, int at, u16 colour)
+{
+    int y = 402 - 270 * at / 256;
+    for (int k = 0; k <= 6; k++)
+        plain(fb + (132 + 270 * k / 6) * 800 + cx - 26, 11, 2, C5(6, 7, 9));
+    slab(fb, cx - 3, 129, 6, 277, 3, 0, DARK, DARK, CARD);
+    slab(fb, cx - 3, y - 3, 6, 409 - y, 3, 0, colour, colour, DARK);
+    slab(fb, cx - 23, y - 11, 46, 28, 8, 0, C5(0, 0, 1), C5(0, 0, 1), CARD);                /* the cap's shadow */
+    slab(fb, cx - 23, y - 14, 46, 28, 8, 2, C5(9, 10, 13), C5(18, 19, 23), CARD);
+    slab(fb, cx - 13, y - 2, 26, 4, 2, 0, PALE, PALE, C5(9, 10, 13));
+}
+
+enum { EMPTY, ARC, SWITCH, FADER, LIST };
+
+/* the rows of strip c in frame n drawn over since we left it: bands, a bit each */
+FAR static u32 damaged(const volatile u16 *p, int n, int c)
+{
+    u32 mask = 0;
+    for (int b = 0; b < BANDS; b++) {
+        int y = LOW + BAND * b, h = STRIP_H - y < BAND ? STRIP_H - y : BAND;
+        if (strip_band[n][c][b] != watched(p + y * 800, h, 4))
+            mask |= 1u << b;
+    }
+    return mask;
+}
+
+/* drawing kept to the bands from the first to the last of mask; with none, anywhere */
+FAR static void clip_to(u16 *fb, u32 mask)
+{
+    int first = 0, end = BANDS;
+    while (mask && !(mask >> first & 1))
+        first++;
+    while (mask && !(mask >> (end - 1) & 1))
+        end--;
+    int y = LOW + BAND * first - 4, under = LOW + BAND * end + 4;     /* the rows beside a band's watched ones */
+    under = under < STRIP_H ? under : STRIP_H;
+    clip_lo = mask ? (u32)(fb + (STRIP_Y + y) * 800) : 0;
+    clip_span = mask ? (u32)(under - y) * 1600 : 0xffffffffu;
+}
+
+/* a strip as we leave it */
+FAR static void remember(const volatile u16 *p, int n, int c)
+{
+    strip_up[n][c] = watched(p, LOW, 8);
+    for (int b = 0; b < BANDS; b++) {
+        int y = LOW + BAND * b, h = STRIP_H - y < BAND ? STRIP_H - y : BAND;
+        strip_band[n][c][b] = watched(p + y * 800, h, 4);
+    }
+}
+
+/* setting i (none if i < 0) as a strip in column at: its name, a fader, switch, arc or picker by what it is, its
+ * value. Drawn again only where it must: whole for another setting, its lower part where the stock drew over that,
+ * its control and value where only the value changed */
+FAR static void strip(u16 *fb, int n, int i, int at_column)
+{
+    int x = STRIP_X(at_column), cx = x + 62;
+    u32 slider = SLIDERS + 0x5c * i, name = NAMES + 0x30 * i, value = VALUES + 0x30 * i;
+    u32 s = i < 0 ? 0 : R32(name), v = i < 0 ? 0 : R32(value);
+    int there = i >= 0 && R8(slider + 0x3d) == 1 && R8(name + 0x2a) == 1 && s - 0x28000000 < 0x2000000 &&
+                v - 0x28000000 < 0x2000000;
+    int dim = there && (R32(name + 0x1c) >> 16 & 255) < 0x90, at = 0, kind = EMPTY, on = 0;
+    u32 look = 5381, hash = 0;
+    u16 colour = MUTED;
+    if (there) {
+        at = q8(R32(slider + 0x30));
+        at = at < 0 ? 0 : at > 256 ? 256 : at;
+        for (int k = 0; k < 20 && R8(s + k); k++)
+            look = look * 33 + R8(s + k);
+        for (int k = 0; k < 20 && R8(v + k); k++)
+            hash = hash * 33 + R8(v + k);
+        hash = hash * 31 + (u32)at;
+        on = says(v, "On") || holds(v, "Invert");
+        int list = holds(s, "In-Z") || holds(s, "Pad");     /* choices, though some read as numbers or On / Off */
+        kind = !list && (holds(s, "Pan") || holds(s, "Balance") || holds(s, "Route")) ? ARC
+               : !list && (on || says(v, "Off") || says(v, "Normal")) ? SWITCH : !list && measured(v) ? FADER : LIST;
+        if (!dim)
+            colour = R8(s) == 'B' && R8(s + 1) == ' ' ? SECOND : says(s, "Level") ? PALE : CHOSEN_EDGE;
+    }
+    look = (look * 31 + (u32)kind) * 31 + (u32)dim * 2 + 1;
+    volatile u16 *p = fb + STRIP_Y * 800 + x;
+    int whole = strip_look[n][at_column] != look || strip_up[n][at_column] != watched(p, LOW, 8);
+    u32 mask = whole ? 0 : damaged(p, n, at_column);
+    int low = whole || mask, changed = whole || stripped[n][at_column] != hash;
+    if (!low && !changed)
         return;
-    c += to;
-    if (r >= rows_of(outputs, c))
-        r = rows_of(outputs, c) - 1;
-    int target = starts(outputs, c) + r, shown = R8(view + 0x47);
-    R8(view + 0x4f) = (u8)(target - 1);
-    send(old, event, view, DOWN, 1);
-    if (R8(view + 0x4f) == (u8)(target - 1)) {      /* nothing offered there or after: as it was */
-        R8(view + 0x4f) = (u8)index;
-        R8(view + 0x47) = (u8)shown;
+    drew = 1;
+    strip_look[n][at_column] = look, stripped[n][at_column] = hash;
+    if (low) {                                              /* the card: all of it, or where the stock drew */
+        clip_to(fb, mask);
+        slab(fb, x, STRIP_Y, 124, STRIP_H, 10, 0, CARD, CARD, 0);
+    }
+    if (there) {
+        if (whole) {
+            int split = 0;
+            while (split < 20 && R8(s + split) && R8(s + split) != '\n')
+                split++;
+            if (R8(s + split) == '\n') {                    /* a two-line name */
+                label(fb, s, split, cx, 74, 116, dim ? MUTED : PALE, CARD);
+                label(fb, s + split + 1, -1, cx, 95, 116, dim ? MUTED : PALE, CARD);
+            } else {
+                label(fb, s, -1, cx, 78, 116, dim ? MUTED : PALE, CARD);
+            }
+        }
+        if (changed) {                                      /* the control from nothing, wherever it lies */
+            clip_to(fb, 0);
+            if (!whole && kind == FADER)
+                plain(fb + 116 * 800 + cx - 27, 54, 306, CARD);
+            if (!whole && kind == ARC)
+                plain(fb + 196 * 800 + cx - 52, 104, 90, CARD);
+            if (!whole && kind == SWITCH)
+                plain(fb + 164 * 800 + cx - 56, 112, 172, CARD);
+        }
+        if (kind == ARC) {
+            arc_of(fb, cx, 250, at, colour);
+            int route = holds(s, "Route");
+            label(fb, (u32)(route ? "A" : "L"), 1, cx - 46, 272, 30, MUTED, CARD);
+            label(fb, (u32)(route ? "B" : "R"), 1, cx + 46, 272, 30, MUTED, CARD);
+        } else if (kind == SWITCH) {
+            int polarity = holds(s, "Polarity");
+            label(fb, (u32)(polarity ? "Invert" : "On"), -1, cx, 176, 110, on ? colour : MUTED, CARD);
+            toggle(fb, cx, 200, on, colour);
+            label(fb, (u32)(polarity ? "Normal" : "Off"), -1, cx, 322, 110, on ? MUTED : colour, CARD);
+        } else if (kind == FADER) {
+            fader(fb, cx, at, colour);
+        } else {
+            chevron(fb, cx, 186, 0, MUTED, CARD);
+            slab(fb, cx - 52, 216, 104, 80, 8, 2, DARK, colour, CARD);
+            art_draw(fb, holds(s, "In") ? ART_GUITAR : ART_JACK, cx - SMALL_PX / 2, 228, colour, DARK, 0);
+            label(fb, v, -1, cx, 276, 96, PALE, DARK);
+            chevron(fb, cx, 312, 1, MUTED, CARD);
+        }
+        slab(fb, x + 10, 426, 104, 36, 8, 0, DARK, DARK, CARD);
+        label(fb, v, -1, cx, 444, 100, colour, DARK);
+    }
+    clip_to(fb, 0);
+    remember(p, n, at_column);
+}
+
+/* the first strip, like the others: what the block is, the one before and after, changed by the first knob. The merge
+ * has the one kind */
+FAR static void kind_strip(u16 *fb, int n, int column)
+{
+    int x = STRIP_X(0), cx = x + 62, k = 0, count = 0, at = 0;
+    u32 names = 0, s = 0, before = 0, after = 0;
+    if (column == MERGED) {
+        s = (u32)"Mixer";
+    } else if (column == SPLITS) {
+        for (int i = 0; i < 4; i++) {
+            u32 w = MODELS + 0x30 * i, t = R32(w);
+            if (R8(w + 0x2a) != 1 || t - 0x28000000 >= 0x2000000)
+                continue;
+            count++;
+            if (R8(w + 0x18) == BOLD)
+                k = i, s = t;
+        }
+        at = k + 1;
+        for (int d = -1; d <= 1; d += 2) {
+            u32 w = MODELS + 0x30 * (k + d), t = k + d >= 0 && k + d < count ? R32(w) : 0;
+            *(d < 0 ? &before : &after) = t;
+        }
+    } else {
+        int outputs = column == OUTPUTS, last = outputs ? 12 : 16;
+        k = R8(KEYS_VIEW + 0x4f);
+        names = outputs ? OUTPUT_NAMES : INPUT_NAMES;
+        if (k <= 17)
+            s = names + 0x40 * k;
+        at = k, count = last;
+        before = k > 1 && k <= last ? names + 0x40 * (k - 1) : 0;
+        after = k < last ? names + 0x40 * (k + 1) : 0;
+    }
+    u32 hash = 5381;
+    for (int i = 0; s && i < 20 && R8(s + i); i++)
+        hash = hash * 33 + R8(s + i);
+    hash = (hash * 31 + (u32)k) * 31 + (u32)column + 7;
+    volatile u16 *p = fb + STRIP_Y * 800 + x;
+    int whole = strip_look[n][0] != hash || strip_up[n][0] != watched(p, LOW, 8);
+    u32 mask = whole ? 0 : damaged(p, n, 0);
+    if (!whole && !mask)
+        return;
+    drew = 1;
+    strip_look[n][0] = hash;
+    clip_to(fb, mask);
+    slab(fb, x, STRIP_Y, 124, STRIP_H, 10, 0, CARD, CARD, 0);
+    label(fb, (u32)(column == SPLITS ? "Split" : column == INPUTS ? "Source" : column == OUTPUTS ? "Output" : "Merge"),
+          -1, cx, 78, 116, PALE, CARD);
+    u32 skip = column == SPLITS ? 6 : 0;            /* "Split ..." */
+    if (column != MERGED) {
+        chevron(fb, cx, 104, 0, MUTED, CARD);
+        chevron(fb, cx, 394, 1, MUTED, CARD);
+    }
+    if (before)
+        label(fb, before + skip, -1, cx, 142, 112, MUTED, CARD);
+    slab(fb, x + 6, 160, 112, 196, 8, 2, DARK, CHOSEN_EDGE, CARD);
+    if (column == MERGED || (s && column == SPLITS)) {
+        int shape = column == MERGED ? 0 : k, flip = column == MERGED;
+        art_draw(fb, ART_SPLIT + 2 * shape, cx - SPLIT_W / 2, 196, CHOSEN_EDGE, DARK, flip);
+        art_draw(fb, ART_SPLIT + 2 * shape + 1, cx - SPLIT_W / 2, 196, SECOND, DARK, flip);
+        label(fb, s + skip, -1, cx, 318, 106, PALE, DARK);
+    } else if (s) {
+        art_draw(fb, icon_of(column == OUTPUTS, k), cx - ICON_PX / 2, 212, CHOSEN_EDGE, DARK, 0);
+        label(fb, s, -1, cx, 318, 106, PALE, DARK);
+    }
+    if (after)
+        label(fb, after + skip, -1, cx, 376, 112, MUTED, CARD);
+    if (at && count) {
+        char t[8] = { 0 };
+        int j = 0;
+        if (at >= 10)
+            t[j++] = (char)('0' + at / 10);
+        t[j++] = (char)('0' + at % 10);
+        t[j++] = ' ', t[j++] = '/', t[j++] = ' ';
+        if (count >= 10)
+            t[j++] = (char)('0' + count / 10);
+        t[j++] = (char)('0' + count % 10);
+        slab(fb, x + 10, 426, 104, 36, 8, 0, DARK, DARK, CARD);
+        label(fb, (u32)t, j, cx, 444, 100, CHOSEN_EDGE, DARK);
+    }
+    clip_to(fb, 0);
+    remember(p, n, 0);
+}
+
+static u32 page_shown[2] __attribute__((section(".data"))) = { 0 };    /* the page and pages in each title */
+
+/* "Page n of m" at the right of a picker's title: with the title (fresh), and again when the page is another */
+FAR static void page_text(u16 *fb, int n, int fresh)
+{
+    int pages = pages_now(), at = R8(PAGE_BYTE);
+    u32 now = (u32)(at * 16 + pages);
+    if (R32(FONT) != 0x3546414c || (!fresh && page_shown[n] == now))
+        return;
+    page_shown[n] = now;
+    plain(fb + 14 * 800 + 686, 108, 27, TOPBAR);
+    if (pages > 1 && at < pages) {
+        char page[] = "Page 1 of 2";
+        page[5] = (char)('1' + at);
+        page[10] = (char)('0' + pages);
+        label(fb, (u32)page, 11, 740, 27, 100, MUTED, TOPBAR);
     }
 }
+
+/* more rows above or below: arrows, and a track with a thumb at row r of `rows` */
+FAR static void rows_bar(u16 *fb, int r, int rows)
+{
+    art_draw(fb, ART_TRIANGLE, BAR_X - 7, 68, r > 0 ? CHOSEN_EDGE : MUTED, 0, 0);
+    art_draw(fb, ART_TRIANGLE, BAR_X - 7, 460, r < rows - 1 ? CHOSEN_EDGE : MUTED, 0, 2);
+    int tall = 366 / rows;
+    slab(fb, BAR_X - 3, 85, 6, 366, 3, 0, C5(3, 4, 5), 0, 0);
+    slab(fb, BAR_X - 3, 85 + tall * r, 6, tall, 3, 0, CHOSEN_EDGE, 0, C5(3, 4, 5));
+}
+
+/* what the strips are laid out from: the page and each setting's presence and name (a value's change comes with a paint
+ * of its own) */
+FAR static u32 panel_now(void)
+{
+    u32 hash = R8(PAGE_BYTE) + 1;
+    for (int i = 0; i < 6; i++) {
+        u32 w = R32(NAMES + 0x30 * i);
+        hash = hash * 33 + R8(SLIDERS + 0x5c * i + 0x3d);
+        for (int k = 0; w - 0x28000000 < 0x2000000 && k < 20 && R8(w + k); k++)
+            hash = hash * 33 + R8(w + k);
+    }
+    return hash;
+}
+
+FAR static void strips_once(u16 *fb, int n, int column, int fresh);
+
+/* the strips, drawn again if the panel changed under them: a page turn comes from another task while they are drawn,
+ * and no paint may follow it */
+FAR static void strips(u16 *fb, int n, int column, int fresh)
+{
+    for (int k = 0; k < 3; k++) {
+        u32 before = panel_now();
+        strips_once(fb, n, column, fresh && !k);
+        if (panel_now() == before)
+            break;
+    }
+}
+
+/* the strips over frame n for the picker of column 3, 4 or 5, or the merge; fresh: from a cleared screen. Six a row:
+ * the type, then the page's settings (a sixth setting of the first page alone on a second row), a page a row after */
+FAR static void strips_once(u16 *fb, int n, int column, int fresh)
+{
+    if (R32(FONT) != 0x3546414c)
+        return;
+    if (fresh) {
+        plain(fb + (STRIP_Y - 5) * 800, 800, 5, 0);   /* the strips and the gaps cover the rest */
+        for (int i = 0; i < 6; i++)
+            strip_look[n][i] = 0;
+    }
+    drew = 0;
+    int page = R8(PAGE_BYTE), pages = pages_now();
+    if (!page) {
+        row_extra = R8(SLIDERS + 0x5c * 5 + 0x3d) == 1;
+        if (!row_extra)
+            row_sub = 0;
+    }
+    int first = !page && !row_sub;
+    if (first)
+        kind_strip(fb, n, column);
+    for (int c = first; c < 6; c++)
+        strip(fb, n, first ? c - 1 : page ? c : c ? -1 : 5, c);
+    if (!fresh && !drew)                    /* nothing of the stock's showed: what lies between the strips stands */
+        return;
+    for (int i = 0; i <= 6; i++) {          /* between the strips, where the stock's names and line show through */
+        int x = i ? STRIP_X(i) - 7 : 0;
+        plain(fb + STRIP_Y * 800 + x, !i ? 3 : i < 6 ? 7 : 800 - x, 480 - STRIP_Y, 0);
+    }
+    plain(fb + (STRIP_Y + STRIP_H) * 800, 800, 480 - STRIP_Y - STRIP_H, 0);
+    int rows = pages + (int)row_extra, r = page ? page + (int)row_extra : (int)row_sub;
+    if (rows > 1 && r < rows)
+        rows_bar(fb, r, rows);
+}
+
+/* the merge is the block chosen: the knob panel's title says so */
+FAR static int merge_chosen(void)
+{
+    for (int i = 0; i < 3; i++) {
+        u32 s = R32(TITLE_TEXTS + 0x30 * i);
+        if (s - 0x28000000 < 0x2000000 && says(s, "Merge"))
+            return 1;
+    }
+    return 0;
+}
+
+/* in front of the UI event post (every event passes, from whichever task: only this state and the event itself). While
+ * strips are up: on the first row the first knob turns the type (as the joystick's ring does; the merge has one) and
+ * knob k + 1 is setting k; on the first page's second row knob 1 is setting 5. Joystick up / down go a row: within the
+ * first page at once, else as the panel's page keys. Left and right have nothing to do */
+FAR __attribute__((used)) static void moved(volatile u8 *event)
+{
+    int kind = event[0], code = event[1], column;
+    volatile u32 *value = (volatile u32 *)(event + 4);
+    if (kind != 1 && kind != 2)
+        return;
+    if (kind == 1)
+        slid = 0;                                   /* the listener after takes it, or no one */
+    if (kind == 1 && (code == 2 || code == 19))
+        row_sub = 0;                                /* opened or left: the first row next */
+    if (!GRID)
+        return;
+    if (R32(MODELS_NODE) & 1) {
+        column = R8(KEYS_VIEW + 0x43);
+        if (column < SPLITS || column > OUTPUTS)
+            return;
+    } else if (merging && R32(HOME_VIEW) == 1 && merge_chosen()) {
+        column = MERGED;
+    } else {
+        return;
+    }
+    int page = R8(PAGE_BYTE);
+    if (!page) {
+        row_extra = R8(SLIDERS + 0x5c * 5 + 0x3d) == 1;
+        if (!row_extra)
+            row_sub = 0;
+    }
+    if (kind == 2) {
+        if (code == 7) {
+            if (column == MERGED)
+                event[1] = NO_KNOB;                 /* else it would move over the home screen's blocks */
+            else
+                row_sub = 0;                        /* another type: from its first row */
+        } else if (code < 6 && !page) {
+            event[1] = (u8)(row_sub ? code ? NO_KNOB : 5 : code ? code - 1 : column == MERGED ? NO_KNOB : 7);
+        }
+    } else if (code >= 12 && code <= 17) {
+        if (page)
+            return;
+        int to = row_sub ? code == 12 ? 17 : 0 : code > 12 ? code - 1 : 0;
+        if (to)
+            event[1] = (u8)to;
+        else
+            *value = 0;
+    } else if (code == LEFT || code == RIGHT) {
+        *value = 0;
+    } else if (code == UP || code == DOWN) {
+        int down = code == DOWN;
+        if (*value == 1) {
+            int to = 0;
+            if (!down) {
+                if (page)
+                    to = PAGE_LEFT, row_sub = page == 1 && row_extra;
+                else if (row_sub)
+                    row_sub = 0, slid = 1;
+            } else if (!page && !row_sub && row_extra) {
+                row_sub = 1, slid = 1;
+            } else if (page + 1 < pages_now()) {
+                to = PAGE_RIGHT, row_sub = 0;
+            }
+            row_key[down] = (u32)to;
+        }
+        if (row_key[down])
+            event[1] = (u8)row_key[down];           /* its release too */
+        else
+            *value = 0;
+    }
+}
+
+static volatile u8 *focus_byte(void)
+{
+    u32 settings = R32(VA + 152);
+    return settings ? (volatile u8 *)(settings + 2) : 0;
+}
+
+/* in place of the home view's key routine: a joystick press on the merge puts its strips up; another key takes them
+ * down (Home too, in draw: the installed build turns it into Focus View before it gets here) */
+FAR __attribute__((used)) static void lp_hkeys(u32 event, u32 view)
+{
+    u32 settings = R32(VA + 152);
+    int key = R8(event + 1), posted = settings && (R8(settings + 3) & 2);
+    if (slid) {                                 /* the rows moved: only drawn again */
+        slid = 0;
+        REPAINT(1, 0);
+        return;
+    }
+    if (GRID && R32(event + 4) == 1 && !posted) {
+        if (merging) {
+            if (key == 19)
+                return;
+            repaint(1);
+            REPAINT(1, 0);
+            if (key == 2) {                     /* Home only leaves: Focus View stays as it was */
+                volatile u8 *focus = focus_byte();
+                if (merge_view && focus)
+                    *focus = (u8)(merge_view - 1);
+                return;
+            }
+        } else if (key == 19 && merge_chosen()) {
+            volatile u8 *focus = focus_byte();
+            merging = 1, merge_clear = 3;
+            merge_view = focus ? *focus + 1u : 0;
+            repaint(0);
+            REPAINT(1, 0);                      /* nothing else changes: ask, so the strips show now */
+            return;
+        }
+    }
+    send(HOME_KEYS_STOCK, event, view, key, 1);
+}
+
+
 
 /* the model list's paint, its widgets placed first, then its cards and pictures (or the title bar and the grid) */
 FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
@@ -1820,12 +2362,14 @@ FAR __attribute__((used)) static u32 lp_models(u32 frame, u32 b, u32 c, u32 d)
         plain(fb, 800, BAR_ROWS - 1, TOPBAR);
     model_pills(fb, 0);
     if (grid) {
-        grid_bar(fb);
-        type_buttons(fb, frame != FB0);
+        grid_bar(fb, frame != FB0);
+        if (!picking)
+            type_buttons(fb, frame != FB0);
         model_grid(fb, frame != FB0);
         if (picking)
-            picker(fb, frame != FB0, column, 1);
-        places(fb);
+            strips(fb, frame != FB0, column, 1);
+        else
+            places(fb);
         plain(fb + 54 * 800, 800, 2, 0);        /* and the ends of the stock's lines above the cards */
     }
     else
@@ -2316,13 +2860,25 @@ FAR static void unmetered(u16 *fb, int n)
 FAR static void keep_grid(u16 *fb, int n)
 {
     colours();
+    int column = R8(KEYS_VIEW + 0x43);
+    if (column >= SPLITS && column <= OUTPUTS) {
+        model_grid(fb, n);
+        strips(fb, n, column, 0);
+        page_text(fb, n, 0);
+        return;
+    }
     model_pills(fb, 0);
     type_buttons(fb, n);
     model_grid(fb, n);
-    int column = R8(KEYS_VIEW + 0x43);
-    if (column >= SPLITS && column <= OUTPUTS)
-        picker(fb, n, column, 0);
     places(fb);
+}
+
+static void timed(u32 began)
+{
+    u32 took = TICK() - began;
+    LAST_TICKS = took;
+    if (took > MAX_TICKS)
+        MAX_TICKS = took;
 }
 
 __attribute__((used)) static void draw(u32 frame)
@@ -2330,11 +2886,34 @@ __attribute__((used)) static void draw(u32 frame)
     int n = frame == FB0 ? 0 : frame == FB0 + FB_SIZE ? 1 : -1;
     if (n < 0)
         return;
+    u32 began = TICK();
     titled((u16 *)frame);
     take_keys();
     if ((R32(MODELS_NODE) & 1) && GRID)
         keep_grid((u16 *)frame, frame != FB0);
     place_models();
+    if ((R32(MODELS_NODE) & 1) && GRID && R8(KEYS_VIEW + 0x43) >= SPLITS && R8(KEYS_VIEW + 0x43) <= OUTPUTS) {
+        DRAWN &= ~(63u << (8 * n));
+        timed(began);
+        return;
+    }
+    if (merging) {
+        volatile u8 *focus = focus_byte();
+        if (merge_view && focus && *focus + 1u != merge_view) {     /* Home: Focus View stays as it was */
+            *focus = (u8)(merge_view - 1);
+            repaint(1);
+        } else if (R32(HOME_VIEW) == 1 && (R8(SCREEN0) & 1) && merge_chosen()) {
+            unthumb((u16 *)frame, n);
+            DRAWN &= ~(63u << (8 * n));
+            strips((u16 *)frame, n, MERGED, merge_clear != 0);
+            if (merge_clear)
+                merge_clear--;
+            timed(began);
+            return;
+        } else if (R32(HOME_VIEW) != 1 || !merge_chosen()) {
+            repaint(1);
+        }
+    }
     if (R8(STATE60) && R32(HOME_VIEW) == 1)
         bridge((u16 *)frame);
     int settings = R32(SETTINGS_NODE) & GS_ON;
@@ -2447,6 +3026,12 @@ FAR __attribute__((used)) static u32 lp_home(u32 a, u32 b, u32 c, u32 d)
     if (hidden && *focus == 0)                  /* pressed meanwhile: left as pressed */
         *focus = 1;
     return result;
+}
+
+__attribute__((naked, used)) void lp_post(void)       /* r0 the event */
+{
+    __asm__("push {r0, r1, r2, r3, r4, lr}\n bl moved\n pop.w {r0, r1, r2, r3, r4, lr}\n"
+            " ldr.w r12, 1f\n ldr.w pc, [r12]\n .p2align 2\n 1: .word " XSTR(VA) " + 160\n");
 }
 
 /* in place of the value-text routine's first jump (the DSP meter's hook): ours for the switch, else that one */
