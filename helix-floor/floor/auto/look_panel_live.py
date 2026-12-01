@@ -58,7 +58,7 @@ PAINTS = ((MODELS_SLOT, MODELS_PAINT, MODELS_VIEW, lp.MODELS_AT, lp.OLD_MODELS_A
 POST_LITERAL = 0x2808B66C                               # the UI event post's trampoline (ldr.w pc, [pc]; .word)
 HKEYS_SLOT, HKEYS_STOCK = 0x2818C248, 0x280D5215        # the home view's key routine
 KEY_SLOTS = ((KEYS_SLOT, KEYS_STOCK, lp.KEYS_AT), (PKEYS_SLOT, PKEYS_STOCK, lp.PKEYS_AT),
-             (HKEYS_SLOT, HKEYS_STOCK, lp.HKEYS_AT))
+             (HKEYS_SLOT, HKEYS_STOCK, lp.HKEYS_AT), (lp.EDIT_KEYS_SLOT, lp.EDIT_KEYS_STOCK, lp.EKEYS_AT))
 PROBE_AT = 0x1008C484                                   # fe_pre's PROBE0 in the installed build (aee26983)
 PROBE_OLD = PROBE_NEW = 180 * 1600 + 300           # 180 lies between these closer rows too
 RELAY = 0x29F02300                                      # the repositioning stub, free SDRAM
@@ -103,9 +103,11 @@ MODEL_WIDGETS = ((0x28189FF4, 0x30, "text", 483), (0x281897CC, 0x30, "text", 50)
 # entries) leave empty: the spare setting lp.GRID_ID's long and short labels (27 bytes an id) and the slot (382: none)
 LABEL_TABLES, LABEL = (0x28097C58, 0x28098ACC), 27
 GRID_LABEL = b"Model List\nView".ljust(LABEL, b"\0")
+KB_LABEL = b"Name Entry\nKeyboard".ljust(LABEL, b"\0")     # the keyboard's switch, the slot after
 # the value-text routine starts with a jump (the DSP meter's hook, `ldr.w pc`): its target is the word at TEXT_LITERAL
 TEXT_FN, TEXT_LITERAL = 0x280941C0, 0x280941C4
 SLOT_AT, NO_SETTING = 0x280C3EA0, struct.pack("<H", 382)
+ENTRIES = ((lp.GRID_ID, GRID_LABEL, SLOT_AT), (lp.KB_ID, KB_LABEL, SLOT_AT + 2))
 KEPT = 24                                               # the module's words from here change while it runs (+24..+39)
 SEEN = 96 + 64 * 4 + 72                                 # and its tables (drawn dials, known widgets) and two words
 
@@ -237,22 +239,23 @@ def text_check(p, pk):
 
 
 def setting_check(p, pk):
-    ours = struct.pack("<H", lp.GRID_ID)
-    slot = pk.read(SLOT_AT, 2)
-    assert slot in (NO_SETTING, ours), f"Preferences page 2's slot is taken: {slot.hex()}"
-    for table in LABEL_TABLES:
-        label = pk.read(table + LABEL * lp.GRID_ID, LABEL)
-        assert label in (bytes(LABEL), GRID_LABEL), f"setting {lp.GRID_ID} has a label already: {label!r}"
+    for sid, text, at in ENTRIES:
+        slot = pk.read(at, 2)
+        assert slot in (NO_SETTING, struct.pack("<H", sid)), f"Preferences page 2's slot is taken: {slot.hex()}"
+        for table in LABEL_TABLES:
+            label = pk.read(table + LABEL * sid, LABEL)
+            assert label in (bytes(LABEL), text), f"setting {sid} has a label already: {label!r}"
 
 
 def setting_entry(p, pk, on):
-    """The Grid switch on Preferences, or gone again (its value stays in the unit's settings, read by nothing else)."""
+    """The Grid and keyboard switches on Preferences, or gone again (their values stay in the unit's settings, read by
+    nothing else)."""
     setting_check(p, pk)
     if not p.bulk:
         p.enable_bulk()
-    writes = [(table + LABEL * lp.GRID_ID, GRID_LABEL if on else bytes(LABEL)) for table in LABEL_TABLES]
-    writes.append((SLOT_AT, struct.pack("<H", lp.GRID_ID) if on else NO_SETTING))
-    for at, data in writes if on else writes[::-1]:     # the slot last on, first off: never shown without its name
+    writes = [(table + LABEL * sid, text if on else bytes(LABEL)) for sid, text, _ in ENTRIES for table in LABEL_TABLES]
+    writes += [(at, struct.pack("<H", sid) if on else NO_SETTING) for sid, _, at in ENTRIES]
+    for at, data in writes if on else writes[::-1]:     # the slots last on, first off: never shown without a name
         pk.screen()
         p.write_bulk(at, data)
 

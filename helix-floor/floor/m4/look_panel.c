@@ -152,7 +152,7 @@ __attribute__((naked, section(".text.entry"))) void entry(void)
     __asm__("b.w hook_text\n b.w hook_image\n b.w hook_rect\n b.w hook_size\n b.w hook_slider\n b.w lp_present\n"
             " .word 0\n .word 0\n .word 0\n .word 0\n b.w lp_handler\n .word 0\n .word 1\n b.w hook_fill\n b.w lp_picture\n b.w lp_presets\n .word 0\n b.w lp_settings\n .word 0\n b.w lp_models\n .word 0\n b.w lp_gs\n .word 0\n .word 0\n"
             " b.w lp_pl\n .word 0\n .word 0\n b.w lp_text\n .word 0\n b.w lp_ml\n .word 0\n .word 0\n b.w lp_keys\n .word 0\n b.w lp_pkeys\n .word 0\n"
-            " b.w lp_home\n .word 0\n .word 0\n b.w lp_post\n .word 0\n b.w lp_hkeys\n .word 0\n b.w lp_window\n");
+            " b.w lp_home\n .word 0\n .word 0\n b.w lp_post\n .word 0\n b.w lp_hkeys\n .word 0\n b.w lp_window\n b.w lp_ekeys\n .word kb_row\n");
 }
 
 /* the home view's rows 90, 162, 234, 306 (72 apart) -> 88, 149, 211, 272. The first stays at 88 or lower: the header
@@ -546,6 +546,13 @@ __attribute__((naked, used)) void lp_window(void)
 
 #define MODELS_NODE 0x28175358u         /* the model list's layer node */
 #define PRESETS_NODE 0x28175370u        /* the preset list's layer node: +0 bit 0 shown */
+#define KB_ID 119                       /* a spare Global Setting, 0..1, default 1: 1 the keyboard, 0 the stock's wheel */
+#define KB_ON (R32(0x284e80acu + 40 * KB_ID + 0xc) != 0)
+#define EDIT_NODE 0x28175328u           /* the name editor's layer node (Rename and Save): +0 bit 0 shown */
+#define EDIT_VIEW 0x2818a380u           /* its view: +1 the cursor, +0x3c the name's longest, +0x48 the name, */
+#define EDIT_KEYS_SLOT (EDIT_VIEW + 0x28)       /* and its key routine, set as it opens */
+#define EDIT_KEYS_STOCK 0x280cf791u
+
 /* a list shown: its keys come to ours, if the stock's routine is there */
 FAR static void take_keys(void)
 {
@@ -555,6 +562,8 @@ FAR static void take_keys(void)
         R32(HOME_KEYS_SLOT) = (VA + 164) | 1;
     if ((R32(PRESETS_NODE) & 1) && R32(PKEYS_SLOT) == PKEYS_STOCK)
         R32(PKEYS_SLOT) = (VA + 136) | 1;
+    if ((R32(EDIT_NODE) & 1) && R32(EDIT_KEYS_SLOT) == EDIT_KEYS_STOCK)
+        R32(EDIT_KEYS_SLOT) = (VA + 176) | 1;
 }
 
 #define ACCENT 0xb072e0u                /* Unbound's purple */
@@ -2989,6 +2998,242 @@ static void timed(u32 began)
         MAX_TICKS = took;
 }
 
+/* ---- the keyboard on the Rename and Save screens ----------------------------------------------------------------- */
+
+#define SLOW_CONST __attribute__((section(".far.rodata")))
+#define EDIT_CHAR ((void (*)(int, u32))0x280cf529)      /* the character under the cursor moved on by r0, shown */
+#define EDIT_DELETE ((void (*)(u32))0x280cf669)         /* the character under the cursor taken out */
+#define JOY_PRESS 19
+
+#define KB_SHIFT 1                      /* the keys that are no character */
+#define KB_CAPS 2
+#define KB_BACK 3
+#define KB_LEFT 4                       /* the cursor along the name */
+#define KB_RIGHT 5
+#define KB_ROWS 5
+#define KB_KEYS 49
+#define KB_Y 136
+#define KB_STEP 51
+#define KB_HIGH 48
+#define KB_BIG 0                        /* the header font's atlases: the preset name's, for the characters, */
+#define KB_WORD 1                       /* and the snapshot name's, for the keys with words */
+
+/* the rows' keys, plain and shifted; every character is one a name can hold */
+static const char kb_plain[KB_ROWS][14] SLOW_CONST = { "1234567890-=\3", "qwertyuiop", "\2asdfghjkl'", "\1zxcvbnm,./",
+                                                       "\4 \5" };
+static const char kb_other[KB_ROWS][14] SLOW_CONST = { "!@#$56&8()_+\3", "QWERTYUIOP", "\2ASDFGHJKL\"", "\1ZXCVBNM:.?",
+                                                       "\4 \5" };
+static const u8 kb_count[KB_ROWS] SLOW_CONST = { 13, 10, 11, 11, 3 };
+static const char kb_word[4][6] SLOW_CONST = { "Shift", "Caps", "Back", "space" };
+
+__attribute__((used)) static u8 kb_row SLOW = 1, kb_at SLOW = 4;   /* the key chosen: t; +180 says where (the test) */
+static u8 kb_shift SLOW = 0, kb_caps SLOW = 0;
+static u8 kb_full SLOW = 0;             /* the last place was typed: back takes that one, not the one before */
+static u32 kb_drawn[2][KB_KEYS] SLOW = { { 0 } };       /* each frame's keys as drawn */
+static u32 kb_name[2] SLOW = { 0 };                     /* and its name field */
+static u32 kb_hid SLOW = 0;             /* the stock's widgets we hid: 1 bit a widget (22 letters, 1 picture) */
+
+/* widget k of those, its shown flag: the name's 16 letters, the wheel's 6, its picture */
+FAR static volatile u8 *kb_flag(int k)
+{
+    u32 at = k < 16 ? 0xb4 + 0x30 * k + 0x2a : k < 22 ? 0x634 + 0x30 * (k - 16) + 0x2a : 0x870 + 0x1d;
+    return (volatile u8 *)(EDIT_VIEW + at);
+}
+
+/* the stock's widgets drawn again as it opens the screen next, or with the keyboard off */
+FAR static void kb_restore(void)
+{
+    for (int k = 0; k < 23; k++)
+        if (kb_hid >> k & 1)
+            *kb_flag(k) = 1;
+    kb_hid = 0;
+}
+
+FAR static int kb_width(int c)
+{
+    return c == ' ' ? 420 : c == KB_BACK ? 88 : c >= KB_SHIFT && c <= KB_RIGHT ? 96 : 54;     /* the numbers' row fits */
+}
+
+/* key (row, at): its character now, and its box's left edge */
+FAR static int kb_key(int row, int at, int *x)
+{
+    int wide = 5 * (kb_count[row] - 1), left = 0;
+    for (int k = 0; k < kb_count[row]; k++) {
+        if (k == at)
+            left = wide - 5 * (kb_count[row] - 1);
+        wide += kb_width((u8)kb_plain[row][k]);
+    }
+    left = 0;
+    for (int k = 0; k < at; k++)
+        left += kb_width((u8)kb_plain[row][k]) + 5;
+    *x = (800 - wide) / 2 + left;
+    int c = (u8)kb_plain[row][at];
+    int letter = c >= 'a' && c <= 'z';
+    return (letter ? kb_shift ^ kb_caps : kb_shift) ? (u8)kb_other[row][at] : c;
+}
+
+/* n characters at s in the header font's atlas k, centred on (cx, cy) */
+FAR static void kb_text(u16 *fb, int k, const char *s, int cx, int cy, u16 colour, u16 ground)
+{
+    u32 atlas = FONT + R32(FONT + 24 + 4 * k);
+    int wide = 0, top = cy - R8(FONT + 16 + k);
+    for (int i = 0; s[i]; i++)
+        wide += R8(atlas + 4 + 8 * (s[i] - 32));
+    int x = cx - wide / 2;
+    ink = colour;
+    for (int i = 0; s[i]; i++) {
+        u32 g = atlas + 4 + 8 * (s[i] - 32);
+        if (R8(g + 3))
+            glyph(fb + (top + R8(g + 2)) * 800 + x, (const volatile u32 *)(FONT + R32(g + 4)), R8(g + 1), R8(g + 3), ground);
+        x += R8(g);
+    }
+    ink = C5(31, 31, 31);
+}
+
+FAR static void kb_draw_key(u16 *fb, int row, int at, int c, int x, int chosen)
+{
+    int w = kb_width(c), y = KB_Y + KB_STEP * row, lit = (c == KB_SHIFT && kb_shift) || (c == KB_CAPS && kb_caps);
+    u16 ground = lit ? CHOSEN_EDGE : chosen ? CHOSEN : CARD;
+    plain(fb + (y + KB_HIGH) * 800 + x, w, KB_STEP - KB_HIGH, 0);       /* a letter's tail may reach under */
+    slab(fb, x, y, w, KB_HIGH, 8, chosen ? 2 : 0, ground, chosen ? (lit ? PALE : CHOSEN_EDGE) : ground, 0);
+    char one[2] = { (char)(c == KB_LEFT ? '<' : c == KB_RIGHT ? '>' : c), 0 };
+    const char *s = c == KB_SHIFT ? kb_word[0] : c == KB_CAPS ? kb_word[1] : c == KB_BACK ? kb_word[2]
+                    : c == ' ' ? kb_word[3] : one;
+    kb_text(fb, s == one ? KB_BIG : KB_WORD, s, x + w / 2, y + (s == one ? 22 : 24), c == ' ' ? MUTED : PALE, ground);
+}
+
+/* the name in cells, the cursor's lit */
+FAR static void kb_draw_name(u16 *fb)
+{
+    int length = R8(EDIT_VIEW + 0x3c), cursor = R8(EDIT_VIEW + 1);
+    length = length > 16 ? 16 : length;
+    slab(fb, 10, 62, 780, 67, 10, 0, CARD, CARD, 0);
+    for (int i = 0; i < length; i++) {
+        int x = 400 - 24 * length + 48 * i + 24;
+        u16 ground = CARD;
+        if (i == cursor) {
+            ground = CHOSEN;
+            slab(fb, x - 20, 70, 40, 51, 8, 2, ground, CHOSEN_EDGE, CARD);
+        }
+        char one[2] = { (char)R8(EDIT_VIEW + 0x48 + i), 0 };
+        if (one[0] > ' ')
+            kb_text(fb, KB_BIG, one, x, 90, PALE, ground);
+        plain(fb + 119 * 800 + x - 14, 28, 2, i == cursor ? PALE : MUTED);
+    }
+}
+
+/* over the stock's wheel and its Delete button (Back does that), what changed since this frame was last drawn */
+FAR static void keyboard(u16 *fb, int n)
+{
+    if (R32(FONT) != 0x3546414c)
+        return;
+    for (int k = 0; k < 23; k++)            /* the stock's letters and picture: not drawn by the stock any more */
+        if (*kb_flag(k) == 1) {
+            *kb_flag(k) = 0;
+            kb_hid |= 1u << k;
+        }
+    if (fb[66 * 800 + 20] != CARD || fb[124 * 800 + 780] != CARD || fb[134 * 800 + 400]) {   /* not ours: all of it */
+        plain(fb + 55 * 800, 800, 336, 0);
+        kb_name[n] = 0;
+        for (int i = 0; i < KB_KEYS; i++)
+            kb_drawn[n][i] = 0;
+    }
+    if (fb[440 * 800 + 197])                /* the Delete button */
+        plain(fb + 391 * 800 + 133, 130, 89, 0);
+    u32 hash = 5381 + R8(EDIT_VIEW + 1) * 31 + R8(EDIT_VIEW + 0x3c);
+    for (int i = 0; i < 16; i++)
+        hash = hash * 33 + R8(EDIT_VIEW + 0x48 + i);
+    if (kb_name[n] != hash || fb[66 * 800 + 400] != CARD) {
+        kb_draw_name(fb);
+        kb_name[n] = hash;
+    }
+    for (int row = 0, k = 0; row < KB_ROWS; row++)
+        for (int at = 0; at < kb_count[row]; at++, k++) {
+            int x, c = kb_key(row, at, &x), chosen = row == kb_row && at == kb_at;
+            int y = KB_Y + KB_STEP * row, lit = (c == KB_SHIFT && kb_shift) || (c == KB_CAPS && kb_caps);
+            u32 state = 0x10000u | (u32)(c << 2) | (u32)(chosen << 1) | (u32)lit;
+            u16 ground = lit ? CHOSEN_EDGE : chosen ? CHOSEN : CARD;
+            if (kb_drawn[n][k] != state || fb[(y + 5) * 800 + x + 6] != ground ||
+                fb[(y + KB_HIGH - 5) * 800 + x + kb_width(c) - 7] != ground) {
+                kb_draw_key(fb, row, at, c, x, chosen);
+                kb_drawn[n][k] = state;
+            }
+        }
+}
+
+/* the key of row `row` nearest under the middle of the one chosen */
+FAR static void kb_move_row(int row)
+{
+    int x, best = 0, off = 10000;
+    int middle = (kb_key(kb_row, kb_at, &x), x) + kb_width((u8)kb_plain[kb_row][kb_at]) / 2;
+    for (int at = 0; at < kb_count[row]; at++) {
+        kb_key(row, at, &x);
+        int d = x + kb_width((u8)kb_plain[row][at]) / 2 - middle;
+        d = d < 0 ? -d : d;
+        if (d < off)
+            off = d, best = at;
+    }
+    kb_row = (u8)row, kb_at = (u8)best;
+}
+
+FAR static void kb_press(u32 event, u32 view)
+{
+    int x, c = kb_key(kb_row, kb_at, &x), cursor = R8(view + 1), length = R8(view + 0x3c);
+    if (c == KB_SHIFT) {
+        kb_shift ^= 1;
+        return;
+    }
+    if (c == KB_CAPS) {
+        kb_caps ^= 1;
+        return;
+    }
+    if (c == KB_LEFT || c == KB_RIGHT) {          /* the stock's own cursor keys: round at the ends */
+        send(EDIT_KEYS_STOCK, event, view, c == KB_LEFT ? LEFT : RIGHT, 1);
+        kb_full = 0;
+        return;
+    }
+    if (c == KB_BACK) {
+        if (kb_full && cursor == length - 1) {
+            EDIT_DELETE(view);
+        } else if (cursor > 0) {
+            send(EDIT_KEYS_STOCK, event, view, LEFT, 1);
+            EDIT_DELETE(view);
+        }
+        kb_full = 0;
+        return;
+    }
+    if (cursor >= length || cursor >= 16)
+        return;
+    R8(view + 0x48 + cursor) = (u8)c;
+    EDIT_CHAR(0, view);
+    if (cursor < length - 1)
+        send(EDIT_KEYS_STOCK, event, view, RIGHT, 1);   /* on a place, the stock filling any gap */
+    kb_full = cursor == length - 1;
+    kb_shift = 0;
+}
+
+/* in place of the name editor's key routine: with the keyboard the joystick moves over its keys and a press types the
+ * one chosen; every other key is the stock's */
+FAR __attribute__((used)) static void lp_ekeys(u32 event, u32 view)
+{
+    int key = R8(event + 1), press = R32(event + 4) == 1;
+    if (!KB_ON || view != EDIT_VIEW || !((key >= UP && key <= RIGHT) || key == JOY_PRESS)) {
+        ((void (*)(u32, u32))EDIT_KEYS_STOCK)(event, view);
+        return;
+    }
+    if (!press)
+        return;
+    if (key == LEFT || key == RIGHT) {
+        int n = kb_count[kb_row];
+        kb_at = (u8)((kb_at + (key == RIGHT ? 1 : n - 1)) % n);
+    } else if (key == UP || key == DOWN) {
+        kb_move_row((kb_row + (key == DOWN ? 1 : KB_ROWS - 1)) % KB_ROWS);
+    } else {
+        kb_press(event, view);
+    }
+    REPAINT(1, 0);
+}
+
 __attribute__((used)) static void draw(u32 frame)
 {
     int n = frame == FB0 ? 0 : frame == FB0 + FB_SIZE ? 1 : -1;
@@ -2997,6 +3242,14 @@ __attribute__((used)) static void draw(u32 frame)
     u32 began = TICK();
     titled((u16 *)frame);
     take_keys();
+    if ((R32(EDIT_NODE) & 1) && KB_ON) {            /* the name editor: the keyboard, nothing of the rest */
+        keyboard((u16 *)frame, frame != FB0);
+        DRAWN &= ~(63u << (8 * n));
+        timed(began);
+        return;
+    }
+    if (kb_hid)
+        kb_restore();
     if ((R32(MODELS_NODE) & 1) && GRID)
         keep_grid((u16 *)frame, frame != FB0);
     place_models();
@@ -3097,10 +3350,10 @@ __attribute__((used)) static void draw(u32 frame)
 
 /* the Grid switch's value as words. The stock has none for a spare id: it calls itself until its stack overflows (the
  * Floor froze, 2026-11-30), so the entry must be in place before the switch is */
-__attribute__((used)) static int grid_text(u32 id, const volatile u32 *value, char *out, int size)
+FAR __attribute__((used)) static int grid_text(u32 id, const volatile u32 *value, char *out, int size)
 {
-    (void)id;
-    const char *s = value[1] ? "Grid" : "List";
+    static const char words[4][7] __attribute__((section(".far.rodata"))) = { "List", "Grid", "Wheel", "QWERTY" };
+    const char *s = words[(id == 119 ? 2 : 0) + (value[1] != 0)];
     int k = 0;
     for (; k < size - 1 && s[k]; k++)
         out[k] = s[k];
@@ -3145,7 +3398,8 @@ __attribute__((naked, used)) void lp_post(void)       /* r0 the event */
 /* in place of the value-text routine's first jump (the DSP meter's hook): ours for the switch, else that one */
 __attribute__((naked, used)) void lp_text(void)
 {
-    __asm__("cmp r0, #" XSTR(GRID_ID) "\n bne 2f\n b.w grid_text\n 2: ldr.w r12, 1f\n ldr.w pc, [r12]\n .p2align 2\n"
+    __asm__("cmp r0, #" XSTR(GRID_ID) "\n it ne\n cmpne r0, #" XSTR(KB_ID) "\n bne 2f\n b.w grid_text\n"
+            " 2: ldr.w r12, 1f\n ldr.w pc, [r12]\n .p2align 2\n"
             " 1: .word " XSTR(VA) " + 112\n");
 }
 

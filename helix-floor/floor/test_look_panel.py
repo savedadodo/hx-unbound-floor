@@ -1666,6 +1666,146 @@ def headers_and_buttons(segs):
     print("headers: the home header on the Command Center and Assign screens; coloured buttons' corners rounded")
 
 
+def keyboard(segs):
+    """The name editor with the keyboard: drawn over the wheel, the joystick types through the stock's own routines,
+    only changes drawn again; the wheel's setting leaves everything the stock's."""
+    import look_header as lh
+    f = Floor(segs, True)
+    mu = f.mu
+    shot = None
+    view, node = 0x2818A380, 0x28175328
+    kb_at = f.word(lp.VA + 180)                # the module's chosen row, then column
+    setting = 0x284E80AC + 40 * lp.KB_ID + 0xC
+    mu.mem_write(0x2808A060, bytes.fromhex("00207047"))          # a repaint asked for
+    mu.mem_write(0x29F80000, lh.font_blob())
+    mu.mem_write(view, bytes(0xA00))
+    mu.mem_write(node, struct.pack("<I", 1))
+    mu.mem_write(setting, struct.pack("<I", 1))
+    event = 0x20000100
+    paint = lambda fb=FB0: (mu.ctl_flush_tb(), f.call(lp.VA + lp.PRESENT_AT, fb, count=60_000_000))
+    got = lambda: (bytes(mu.mem_read(view + 0x48, 16)), mu.mem_read(view + 1, 1)[0])
+
+    def open_(name, length=16):
+        mu.mem_write(view + 0x48, name.ljust(16, b" ")[:length].ljust(16, bytes(1)))
+        mu.mem_write(view + 1, bytes([0]))
+        mu.mem_write(view + 0x3C, bytes([length]))
+        mu.mem_write(view + 0x28, struct.pack("<I", lp.EDIT_KEYS_STOCK))
+        for k in range(16):
+            mu.mem_write(view + 0xB4 + 0x30 * k + 0x2A, bytes([1]))
+        paint()
+        assert f.word(view + 0x28) == (lp.VA + lp.EKEYS_AT) | 1, "the editor's keys not taken"
+
+    def key(code, press=1):
+        mu.mem_write(event, struct.pack("<4BI", 1, code, 0, 0, press))
+        mu.ctl_flush_tb()
+        f.call(lp.VA + lp.EKEYS_AT, event, view, count=3_000_000)
+
+    up, down, left, right, joy = 8, 9, 10, 11, 19
+    rows = ["1234567890-=<", "qwertyuiop", "^asdfghjkl'", "~zxcvbnm,./", "{ }"]
+    at = [1, 4]
+
+    def go(row, col):
+        while at[0] != row:
+            key(down if row > at[0] else up)
+            at[0] += 1 if row > at[0] else -1
+            at[1] = None
+        # the column after a row change: found by walking left to the row's start
+        n = len(rows[row])
+        if at[1] is None:
+            for c in range(n):
+                before = bytes(mu.mem_read(kb_at, 2))
+                if before[1] == 0:
+                    break
+                key(left)
+            at[1] = 0
+        while at[1] != col:
+            key(right)
+            at[1] = (at[1] + 1) % n
+
+    def type_(text):
+        for ch in text:
+            for r, line in enumerate(rows):
+                if ch.lower() in line:
+                    break
+            else:
+                r, line = next((r, x) for r, x in enumerate(["!@#$56&8()_+<", "QWERTYUIOP", '^ASDFGHJKL"', "~ZXCVBNM:.?", "{ }"]) if ch in x)
+            shifted = ch.isupper() or ch not in rows[r]
+            col = rows[r].index(ch.lower()) if ch.lower() in rows[r] else \
+                ["!@#$56&8()_+<", "QWERTYUIOP", '^ASDFGHJKL"', "~ZXCVBNM:.?", "{ }"][r].index(ch)
+            if shifted:
+                go(3, 0)
+                key(joy)
+            go(r, col)
+            key(joy)
+
+    open_(b"")
+    type_("Ab 1!?")
+    name, cursor = got()
+    assert (name[:6], cursor) == (b"Ab 1!?", 6), (name, cursor)
+    assert all(mu.mem_read(FB0 + 2 * (800 * 160 + x), 2) == bytes(2) for x in (0, 799)), "a key past the screen"
+    go(0, 12)
+    key(joy)                                                      # back
+    assert got()[0][:6] == b"Ab 1! " and got()[1] == 5, got()
+    go(2, 0)
+    key(joy)                                                      # caps
+    go(1, 0)
+    key(joy)
+    key(joy)
+    assert got()[0][:7] == b"Ab 1!QQ", got()
+    go(2, 0)
+    key(joy)
+    key(joy, 0)                                                   # a release types nothing
+    assert got()[1] == 7
+    paint()
+    paint(FB0 + 768000)
+    once = bytes(mu.mem_read(FB0, 768000))
+    paint()
+    assert bytes(mu.mem_read(FB0, 768000)) == once, "an unchanged paint drew something else"
+    key(right)
+    paint()
+    partial = bytes(mu.mem_read(FB0, 768000))
+    mu.mem_write(FB0, bytes(768000))
+    paint()
+    assert bytes(mu.mem_read(FB0, 768000)) == partial, "a partial redraw differs from a whole one"
+    assert not any(mu.mem_read(view + 0xB4 + 0x30 * k + 0x2A, 1)[0] for k in range(16)), "the stock's letters not hidden"
+    # the arrows move the cursor along the name, typing goes in there
+    was = got()[1]
+    go(4, 0)
+    key(joy)
+    key(joy)
+    assert got()[1] == was - 2, got()
+    go(4, 2)
+    key(joy)
+    assert got()[1] == was - 1, got()
+    type_("z")
+    assert got()[0][was - 1:was] == b"z" and got()[1] == was, got()
+    # a full name: the last place typed, then back takes that one
+    open_(b"", 10)
+    at[0], at[1] = 1, None
+    mu.mem_write(kb_at, bytes([1, 0]))
+    at[1] = 0
+    for _ in range(11):
+        go(1, 0)
+        key(joy)
+    assert got() == (b"q" * 10 + bytes(6), 9), got()
+    go(0, 12)
+    key(joy)
+    trimmed = lambda: (got()[0].rstrip(bytes(1) + b" "), got()[1])
+    assert trimmed() == (b"q" * 9, 9), got()
+    key(joy)
+    assert trimmed() == (b"q" * 8, 8), got()
+    # the wheel chosen: the stock's keys, nothing drawn, its letters shown again once the editor is gone
+    mu.mem_write(setting, bytes(4))
+    before = got()
+    key(down)
+    assert got()[0] != before[0] and got()[1] == before[1], "the stock's key not passed on"
+    mu.mem_write(node, bytes(4))
+    paint()
+    assert all(mu.mem_read(view + 0xB4 + 0x30 * k + 0x2A, 1)[0] == 1 for k in range(16))
+    print("keyboard: types through the stock's editor (shift, caps, back, a full name), redraws only changes, "
+          "the wheel's setting leaves the stock's keys")
+
+
 def joystick(segs):
     """The grid's and the preset list's keys: what the stock routine is given, and the choice it is given it with."""
     f = Floor(segs, True)
@@ -2038,5 +2178,6 @@ if __name__ == "__main__":
     list_dials(segs)
     joystick(segs)
     headers_and_buttons(segs)
+    keyboard(segs)
     dials(segs, sys.argv[2] if len(sys.argv) > 2 else None)
     print("OK")

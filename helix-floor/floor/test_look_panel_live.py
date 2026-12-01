@@ -145,7 +145,8 @@ def main(path):
     # what the settings page asks for the switch, through the hooks as written: words (never the stock's endless call),
     # the meter's own entries and a stock one as before
     value, out = 0x28700200, 0x28700300
-    for sid, number, want in ((118, 1, b"Grid"), (118, 0, b"List"), (74, 1, b"Off"), (136, 0, b"Off")):
+    for sid, number, want in ((118, 1, b"Grid"), (118, 0, b"List"), (119, 1, b"QWERTY"), (119, 0, b"Wheel"), (74, 1, b"Off"),
+                              (136, 0, b"Off")):
         f.mu.mem_write(value, struct.pack("<II", 2, number))
         f.mu.mem_write(out, bytes(32))
         f.mu.ctl_flush_tb()
