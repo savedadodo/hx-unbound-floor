@@ -892,6 +892,8 @@ FAR static void title_bar(u16 *fb)
 
 /* the title bar and the six category cards, each unless it is there: the card's own pixels tell, and a row through its
  * text. A card holds a black box for its picture */
+FAR static void corners(u16 *p, int w, int h, u16 c, int black);
+
 FAR static void settings_cards(u16 *fb)
 {
     title_bar(fb);
@@ -904,11 +906,12 @@ FAR static void settings_cards(u16 *fb)
         if (p[52 * 800 + 4] != c || p[52 * 800] != edge || p[100 * 800 + 4] != c || p[100 * 800 + TAB_W - 5] != c ||
             p[8 * 800 + 124] != c || holes(p + 52 * 800 + 90, TAB_W - 96))
             rounded(fb, x, y, TAB_W, TAB_H, c, edge, 0);
-        if (p[26 * 800 + 14] == c)                          /* the picture's box: black behind and round the picture */
+        if (p[52 * 800 + 13] == c)                          /* the picture's box: black behind and round the picture */
             for (int j = 24; j < 80; j++)
                 for (int k = 12; k < 80; k++)
                     if (p[j * 800 + k] == c)
                         p[j * 800 + k] = 0;
+        corners((u16 *)p + 24 * 800 + 12, 68, 56, c, 1);    /* its corners the card's */
     }
 }
 
@@ -1167,14 +1170,46 @@ FAR static void geq_curve(u16 *fb, int n)
             dot(fb, dx[band], dy[band], line);
 }
 
-/* the title bar on the other titled screens, the Command Center's cards, the tuner */
+#define LH 0x1008ccc0u                  /* the header module: +8 its font, +88 its header's drawing */
+#define LH_END 0x1008e500u
+#define LH_NUMBER (HOME_VIEW + 0x16c0)  /* the home view's preset number and name (text: +0 string), the edited dot and */
+#define LH_NAME (HOME_VIEW + 0x16f0)    /* the snapshot number (pictures: +0x1d shown) */
+#define LH_EDITED (HOME_VIEW + 0x1820)
+#define LH_SNAPSHOT (HOME_VIEW + 0x18bc)
+
+/* the home screen's header, with the screen's name in the preset's place, on a screen whose own title showed the
+ * snapshot: 0 if the header module is not there. It reads the home view's widgets: they say this for the one call */
+FAR static int home_header(u16 *fb, u32 title)
+{
+    u32 draw = R32(LH + 88), font = R32(LH + 8);
+    if (draw <= LH || draw >= LH_END || !(draw & 1) || font != FONT || R32(font) != 0x3546414c || !title)
+        return 0;
+    u32 number = R32(LH_NUMBER), name = R32(LH_NAME);
+    u8 edited = R8(LH_EDITED + 0x1d), snapshot = R8(LH_SNAPSHOT + 0x1d);
+    R32(LH_NUMBER) = (u32)"";
+    R32(LH_NAME) = title;
+    R8(LH_EDITED + 0x1d) = 0;
+    R8(LH_SNAPSHOT + 0x1d) = 1;
+    ((void (*)(u16 *))draw)(fb);
+    R32(LH_NUMBER) = number;
+    R32(LH_NAME) = name;
+    R8(LH_EDITED + 0x1d) = edited;
+    R8(LH_SNAPSHOT + 0x1d) = snapshot;
+    return 1;
+}
+
+/* the title bar on the other titled screens, the Command Center's cards, the tuner. The Command Center and the two
+ * Assign screens (the home view under another title) have the home screen's header instead */
 FAR static void titled(u16 *fb)
 {
     place_titles();
-    int command = R32(COMMAND_NODE) & 1;
-    if (command || (R32(GEQ_NODE) & 1) || (R32(RENAME_NODE) & 1) ||
-        (R32(HOME_VIEW) == 1 && (R8(TITLES[3] + 0x2a) == 1 || R8(TITLES[4] + 0x2a) == 1)))
-        title_bar(fb);
+    int command = R32(COMMAND_NODE) & 1, assign = 0;
+    if (R32(HOME_VIEW) == 1)
+        assign = R8(TITLES[3] + 0x2a) == 1 ? 3 : R8(TITLES[4] + 0x2a) == 1 ? 4 : 0;
+    int other = (R32(GEQ_NODE) & 1) || (R32(RENAME_NODE) & 1);
+    if (command || assign || other)
+        if (other || !home_header(fb, command ? (u32)"Command Center" : R32(TITLES[assign])))
+            title_bar(fb);
     if (command)
         command_cards(fb);
     if (R32(TUNER_NODE) & 1)
@@ -2483,11 +2518,31 @@ FAR __attribute__((used)) static u32 lp_pl(u32 event, u32 shown, u32 view)
 #define GREY(l) ((u16)((l) << 10 | (l) << 5 | ((l) < 30 ? (l) + 2 : 31)))  /* no pure grey but white, none of the dial's */
 #define BORDER ((u16)(6 << 10 | 6 << 5 | 8))
 
+/* the four corners of the w x h box at p rounded (radius 9): the pixels outside become c, only the black ones if
+ * `black` */
+FAR static void corners(u16 *p, int w, int h, u16 c, int black)
+{
+    for (int j = 0; j < 9; j++)
+        for (int i = 0; i < 9; i++) {
+            int cx = 17 - 2 * i, cy = 17 - 2 * j;
+            if (cx * cx + cy * cy <= 324)
+                continue;
+            for (int q = 0; q < 4; q++) {
+                volatile u16 *at = p + (q & 2 ? h - 1 - j : j) * 800 + (q & 1 ? w - 1 - i : i);
+                if (!black || !*at)
+                    *at = c;
+            }
+        }
+}
+
 /* the button just drawn at (x, y) made a card. Doing it again changes nothing: it changes pure greys only */
 static void card(u16 *fb, int x, int y)
 {
-    int ground = fb[(y + 40) * 800 + x + 2] & 31;       /* 9 on a button that can be pressed, 4 on a dimmed one */
+    u16 side = fb[(y + 40) * 800 + x + 2];
+    int ground = side & 31;                             /* 9 on a button that can be pressed, 4 on a dimmed one */
     int on = ground > 6;
+    if (!ground && side)                                /* a coloured one (OK is green): its corners only */
+        corners(fb + y * 800 + x, 128, 85, 0, 0);
     if (!ground || ground > 12)
         return;                                         /* not the stock's button (drawn over, or a card already) */
     for (int j = 0; j < 85; j++) {
@@ -2523,7 +2578,7 @@ __attribute__((naked, used)) static void stock_picture(u32 canvas, u32 clip, u32
 
 /* a path corner picture just drawn: its greys to the lines' colour (the stock's line grey, 16, becomes SOFT). Doing it
  * again changes nothing that shows */
-static void soften(u16 *fb, u32 w)
+FAR static void soften(u16 *fb, u32 w)      /* a few small pictures a paint: slow memory will do */
 {
     int a = R8(w + 0x1c), wide = (int)R32(w + 0x14), high = (int)R32(w + 0x18);
     int x = (int)R32(w + 0xc) - a % 3 * wide / 2, y = (int)R32(w + 0x10) - a / 3 * high / 2;

@@ -370,7 +370,8 @@ def settings_screen(segs):
     assert (px(14, 17), px(31, 17)) == (21 << 10 | 14 << 5 | 28, 13 << 10 | 21 << 5 | 30), "the mark"
     assert (px(120, 80), px(16, 120), px(15, 120), px(20, 68 + 104)) == (card, card, 0, 0)
     assert (px(280, 120), px(276, 120), px(120, 196), px(660, 196)) == (picked, edge, card, card)
-    assert (px(28, 92), px(95, 147), px(96, 100), px(40, 148)) == (0, 0, card, card), "the picture's box"
+    assert (px(37, 92), px(28, 101), px(96, 100), px(40, 148)) == (0, 0, card, card), "the picture's box"
+    assert (px(28, 92), px(95, 92), px(28, 147), px(95, 147)) == (card,) * 4, "the box's corners rounded"
     once = bytes(mu.mem_read(FB0, 768000))
     run()
     assert bytes(mu.mem_read(FB0, 768000)) == once, "a second paint changed the cards"
@@ -1596,6 +1597,75 @@ def list_dials(segs):
     print("model list knobs: lifted and drawn as dials while shown, stock after")
 
 
+def headers_and_buttons(segs):
+    """The Command Center and the Assign screens call the header module's drawing, its widgets saying the screen's name
+    for that call only; without that module, the plain title bar. A coloured button's corners are rounded."""
+    import look_header as lh
+    f = Floor(segs, True)
+    mu = f.mu
+    draw, font = 0x1008CCC0 + 0x400, 0x29F80000
+    number, name, edited, snap = (HOME_VIEW + o for o in (0x16C0, 0x16F0, 0x1820, 0x18BC))
+    mu.mem_write(draw, bytes.fromhex("7047"))
+    seen = []
+
+    def drawing(m, a, *_):
+        word = lambda at: struct.unpack("<I", m.mem_read(at, 4))[0]
+        text = lambda at: bytes(m.mem_read(at, 32)).split(bytes(1))[0]
+        seen.append((text(word(number)), text(word(name)), m.mem_read(edited + 0x1D, 1)[0], m.mem_read(snap + 0x1D, 1)[0],
+                     m.reg_read(UC_ARM_REG_R0)))
+
+    mu.hook_add(UC_HOOK_CODE, drawing, begin=draw, end=draw + 1)
+    kept = struct.pack("<I", 0x28400100), struct.pack("<I", 0x28400200)
+    for w, v in zip((number, name), kept):
+        mu.mem_write(w, v)
+    mu.mem_write(edited + 0x1D, bytes([1]))
+    mu.mem_write(snap + 0x1D, bytes([0]))
+    title = HOME_VIEW + 0x1750
+    mu.mem_write(0x28400300, b"Controller Assign" + bytes(1))
+    mu.mem_write(title, struct.pack("<I", 0x28400300))
+    command = 0x28175388
+
+    def paint(module, cc, assign):
+        mu.mem_write(0x1008CCC0 + 8, struct.pack("<I", font))
+        mu.mem_write(0x1008CCC0 + 88, struct.pack("<I", draw | 1 if module else 0))
+        mu.mem_write(font, struct.pack("<I", 0x3546414C))
+        mu.mem_write(command, struct.pack("<I", cc))
+        mu.mem_write(HOME_VIEW, struct.pack("<I", assign))
+        mu.mem_write(title + 0x2A, bytes([assign]))
+        mu.mem_write(FB0, bytes(768000))
+        seen.clear()
+        mu.ctl_flush_tb()
+        f.call(lp.VA + lp.PRESENT_AT, FB0, count=40_000_000)
+        assert [bytes(mu.mem_read(w, 4)) for w in (number, name)] == list(kept), "the widgets not put back"
+        assert (mu.mem_read(edited + 0x1D, 1)[0], mu.mem_read(snap + 0x1D, 1)[0]) == (1, 0)
+        return struct.unpack("<H", mu.mem_read(FB0 + 2 * (2 * 800 + 360), 2))[0]
+
+    for cc, assign, want in ((1, 0, b"Command Center"), (0, 1, b"Controller Assign")):
+        paint(True, cc, assign)
+        assert seen == [(b"", want, 0, 1, FB0)], seen
+        assert paint(False, cc, assign) and not seen, "no title bar without the header module"
+    paint(True, 0, 0)
+    assert not seen
+    f2 = Floor(segs, True)
+    mu = f2.mu
+    mu.mem_write(0x2808E574, bytes.fromhex("06b070bd"))           # the stock picture body: its frame popped, nothing drawn
+    mu.mem_write(FB0, bytes(768000))
+    green = 20 << 5
+    x, y = 664, 305
+    for j in range(85):
+        mu.mem_write(FB0 + 2 * ((y + j) * 800 + x), struct.pack("<H", green) * 128)
+    w, surf = 0x281B8E28 + 5 * 0x24, 0x28400400
+    mu.mem_write(w + 0xC, struct.pack("<4i", x + 64, y, 128, 85))
+    mu.mem_write(w + 0x1C, bytes([1, 1]))
+    mu.mem_write(w + 0x20, struct.pack("<I", surf))
+    mu.mem_write(surf + 0x24, bytes([1]))
+    f2.call(lp.HOOKS["picture"][0], FB0, 0, w, count=20_000_000)
+    px = lambda i, j: struct.unpack("<H", mu.mem_read(FB0 + 2 * ((y + j) * 800 + x + i), 2))[0]
+    assert [px(*p) for p in ((0, 0), (127, 0), (0, 84), (127, 84))] == [0] * 4, "the green button's corners"
+    assert [px(*p) for p in ((12, 0), (0, 12), (64, 40), (127, 40))] == [green] * 4
+    print("headers: the home header on the Command Center and Assign screens; coloured buttons' corners rounded")
+
+
 def joystick(segs):
     """The grid's and the preset list's keys: what the stock routine is given, and the choice it is given it with."""
     f = Floor(segs, True)
@@ -1967,5 +2037,6 @@ if __name__ == "__main__":
     global_eq(segs, os.environ.get("GEQ_SHOT"))
     list_dials(segs)
     joystick(segs)
+    headers_and_buttons(segs)
     dials(segs, sys.argv[2] if len(sys.argv) > 2 else None)
     print("OK")

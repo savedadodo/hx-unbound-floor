@@ -22,7 +22,8 @@
  * Linked at VA: +0 the entry branch, +4 the old paint (set at install), +8 the font blob's address (look_header.py),
  * +12 bits: which frame buffer holds our header, +16 / +20 the last and the longest time one drawing of it took (the
  * firmware's timer, 10 us a tick), +40 the text colour table, +72 tiles on (1), +76 the meter module's settings bytes
- * (set at install: byte 2 is Focus View), +80 the last time the tiles took. */
+ * (set at install: byte 2 is Focus View), +80 the last time the tiles took, +88 the header's drawing, which the screen
+ * module (look_panel.c) calls on screens of its own: it names a screen in place of the preset. */
 typedef unsigned char u8;
 typedef signed char s8;
 typedef unsigned short u16;
@@ -110,7 +111,7 @@ struct font { u32 magic, size; s8 digit[8]; u8 centre[8]; u32 at[9]; };
 __attribute__((naked, section(".text.entry"))) void entry(void)
 {
     __asm__("b.w lh_paint\n .word 0\n .word 0x29f80000\n .word 0\n .word 0\n .word 0\n .word 0\n .word 0\n .word 0\n .word 0\n"
-            " .space 32\n .word 1\n .word 0\n .word 0\n .word 0\n");
+            " .space 32\n .word 1\n .word 0\n .word 0\n .word 0\n .word header\n");
 }
 
 /* n pixels of one colour (most of the title bar is flat): 16 a burst store, SDRAM's fast way */
@@ -415,7 +416,7 @@ static int dsp(int used[2])
     return 1;
 }
 
-static void header(u16 *fb)
+__attribute__((used, noinline)) static void header(u16 *fb)
 {
     u32 t0 = TICK();
     const struct font *f = (const struct font *)FONT;
@@ -431,7 +432,7 @@ static void header(u16 *fb)
     int x = text(fb, PRESET, 10, 0, (const char *)R32(W_NUMBER), 3, INK, CARD, W, 256) + 10;
     const volatile char *name = (const char *)R32(W_NAME);
     int room = PRESET_X + PRESET_W - 20 - x;            /* what is left of the card, less the edited dot */
-    int end = text(fb, PRESET, x, 0, name, 16, INK, CARD, x + room, fit(PRESET, name, 16, room));
+    int end = text(fb, PRESET, x, 0, name, 20, INK, CARD, x + room, fit(PRESET, name, 20, room));
     if (R8(I_EDITED + 0x1d)) rrect(fb, end + 5, MID - 5, 10, 10, DOT, 5);
     MARK(2) = TICK() - t0;
 
