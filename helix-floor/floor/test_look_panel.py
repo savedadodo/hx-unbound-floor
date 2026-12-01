@@ -278,7 +278,7 @@ def preset_cards(segs):
     clear(0, 0, 800, 480)
     assert not any(bytes(mu.mem_read(FB0, 768000))), "the full clear is not black"
     mu.mem_write(FB0, once)
-    for i, style in ((0, 3), (5, 1)):                          # the selection moves to the second column
+    for i, style in ((0, 3), (3, 1)):                          # the selection moves to the second column
         mu.mem_write(rows + 0x30 * i + 0x18, bytes([style]))
     f.call(lp.VA + lp.PRESETS_AT, FB0, 0, 0, count=60_000_000)
     assert (px(238, 85), px(236, 85), px(520, 155), px(518, 155), px(400, 85)) == (card, card, picked, edge, 0x7FFF)
@@ -1705,16 +1705,24 @@ def joystick(segs):
         f.call(lp.VA + lp.PKEYS_AT, event, pv, count=2_000_000)
         return [g[0] for g in got], mu.mem_read(pv + 0x59, 1)[0]
 
-    assert preset(right, 1, 17) == ([down], 20) and preset(left, 5, 21) == ([up], 18)
-    assert preset(left, 1, 17) == ([left], 17) and preset(right, 5, 21) == ([right], 21)
-    # up / down within a column slide the grid: under the left column and over the right one the first shown moves first
-    for key_, number, top, after in ((down, 11, 8, 9), (down, 10, 8, 8), (down, 15, 8, 8), (down, 123, 120, 120),
-                                     (up, 12, 8, 7), (up, 13, 8, 8), (up, 8, 8, 8), (up, 4, 0, 0)):
+    # rows of two, read across: up / down two presets (the stock's own key the last step), left / right one
+    for key_, number, sent, left_at in ((down, 17, [down], 18), (up, 17, [up], 16), (down, 126, [], 126), (down, 127, [], 127),
+                                        (up, 0, [], 0), (up, 1, [], 1), (down, 125, [down], 126), (up, 2, [up], 1),
+                                        (right, 16, [down], 16), (right, 17, [right], 17), (left, 17, [up], 17),
+                                        (left, 16, [left], 16)):
+        assert preset(key_, 0, number) == (sent, left_at), (key_, number, got)
+    assert preset(right, 0, 0, mode=0) == ([right], 0) and preset(down, 0, 17, mode=0) == ([down], 17)
+    # the first preset shown: even, the chosen one among the eight
+    seen = []
+    mu.mem_write(0x280D0C80, bytes.fromhex("bde8f087"))               # after the two moved instructions: return
+    for number, top, want in ((0, 0, 0), (7, 0, 0), (8, 0, 2), (9, 0, 2), (9, 2, 2), (10, 2, 4), (1, 4, 0), (3, 4, 2),
+                              (11, 5, 4), (127, 0, 120), (126, 120, 120), (64, 0, 58)):
+        mu.mem_write(pv + 0x59, bytes([number]))
         mu.mem_write(pv + 0x5C, struct.pack("<I", top))
-        assert preset(key_, 0, number) == ([key_], number)
-        assert struct.unpack("<I", mu.mem_read(pv + 0x5C, 4))[0] == after, ("the grid", key_, number, top)
-    assert preset(right, 1, 125) == ([right], 125) and preset(down, 1, 17) == ([down], 17)
-    assert preset(right, 0, 0, mode=0) == ([right], 0) and preset(right, 1, 17, mode=2) == ([right], 17)
+        mu.ctl_flush_tb()
+        f.call(lp.HOOKS["window"][0], pv, count=100_000)
+        now = struct.unpack("<I", mu.mem_read(pv + 0x5C, 4))[0]
+        assert now == want and now % 2 == 0 and now <= number <= now + 7, ("first shown", number, top, now)
     print("joystick: grid and preset keys go to the neighbour on screen; the list's are the stock's")
 
 

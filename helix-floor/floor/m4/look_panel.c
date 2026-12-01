@@ -28,8 +28,8 @@
  * Buttons: the six menu buttons over the knobs are 128 x 85 pictures (grey, label and icon in them). After the stock
  * has drawn one, its greys become a dark rounded card with a border; white stays, the greys between follow.
  *
- * Preset list: a header bar, the setlists in a narrow rail and the eight presets in two columns of four cards, number
- * over name. The stock places those widgets once: lp_pl, in the list's show / hide handler pointer, sets them again as
+ * Preset list: a header bar, the setlists in a narrow rail and the eight presets as cards read across in rows of two,
+ * number over name (lp_window keeps the first shown even). The stock places those widgets once: lp_pl, in the list's show / hide handler pointer, sets them again as
  * the list shows, and moves the knob panel's title (setlist and current preset) into the header while it is shown
  * (PL_ON). The folder icons and the setlist arrow are drawn as hidden. The selected preset's card (its name widget in
  * the bold style) is purple, the selected setlist gets a pill. lp_presets stands in the list's layer node for its
@@ -152,7 +152,7 @@ __attribute__((naked, section(".text.entry"))) void entry(void)
     __asm__("b.w hook_text\n b.w hook_image\n b.w hook_rect\n b.w hook_size\n b.w hook_slider\n b.w lp_present\n"
             " .word 0\n .word 0\n .word 0\n .word 0\n b.w lp_handler\n .word 0\n .word 1\n b.w hook_fill\n b.w lp_picture\n b.w lp_presets\n .word 0\n b.w lp_settings\n .word 0\n b.w lp_models\n .word 0\n b.w lp_gs\n .word 0\n .word 0\n"
             " b.w lp_pl\n .word 0\n .word 0\n b.w lp_text\n .word 0\n b.w lp_ml\n .word 0\n .word 0\n b.w lp_keys\n .word 0\n b.w lp_pkeys\n .word 0\n"
-            " b.w lp_home\n .word 0\n .word 0\n b.w lp_post\n .word 0\n b.w lp_hkeys\n .word 0\n");
+            " b.w lp_home\n .word 0\n .word 0\n b.w lp_post\n .word 0\n b.w lp_hkeys\n .word 0\n b.w lp_window\n");
 }
 
 /* the home view's rows 90, 162, 234, 306 (72 apart) -> 88, 149, 211, 272. The first stays at 88 or lower: the header
@@ -495,35 +495,53 @@ FAR __attribute__((used)) static void lp_keys(u32 event, u32 view)
     }
 }
 
-/* The preset list's two columns of four: left and right go across, four presets on or back; left of the first column
- * the stock goes to the setlists. view +0x6c: 0 setlists, 1 presets; +0x59 the chosen preset, 0..127 */
+/* The preset list reads in rows of two (1 2 / 3 4 / ...): up and down go a row, two presets; left and right go
+ * across, one; left of the first column the stock goes to the setlists. view +0x6c: 0 setlists, 1 presets; +0x59 the
+ * chosen preset, 0..127. The stock's own key then moves the last step */
 FAR __attribute__((used)) static void lp_pkeys(u32 event, u32 view)
 {
     u32 old = PKEYS_STOCK;
     int key = R8(event + 1), preset = R8(view + 0x59);
-    if (R32(event + 4) == 1 && R8(view + 0x6c) == 1 && (key == UP || key == DOWN)) {
-        int top = (int)R32(view + 0x5c), place = preset - top;      /* the first preset shown; this one's place */
-        if (key == DOWN && place == 3 && top < 120)                 /* under the left column: the grid slides, */
-            R32(view + 0x5c) = (u32)top + 1;                        /* the choice staying in its column */
-        if (key == UP && place == 4 && top > 0)
-            R32(view + 0x5c) = (u32)top - 1;
-    }
-    if (R32(event + 4) == 1 && R8(view + 0x6c) == 1 && (key == LEFT || key == RIGHT)) {
-        int row = 0;
-        while (row < 8 && !chosen(1, row))
-            row++;
-        if (key == RIGHT && row < 4 && preset + 4 <= 127) {
-            R8(view + 0x59) = (u8)(preset + 3);
+    if (R32(event + 4) == 1 && R8(view + 0x6c) == 1) {
+        if (key == UP || key == DOWN) {
+            int to = preset + (key == DOWN ? 2 : -2);
+            if (to >= 0 && to <= 127) {                     /* none above or below: nothing */
+                R8(view + 0x59) = (u8)((preset + to) / 2);
+                send(old, event, view, key, 1);
+            }
+            return;
+        }
+        if (key == RIGHT && !(preset & 1) && preset < 127) {
             send(old, event, view, DOWN, 1);
             return;
         }
-        if (key == LEFT && row >= 4 && row < 8 && preset >= 4) {
-            R8(view + 0x59) = (u8)(preset - 3);
+        if (key == LEFT && (preset & 1)) {
             send(old, event, view, UP, 1);
             return;
         }
     }
     send(old, event, view, key, 1);
+}
+
+/* before the stock sets the first preset shown (view +0x5c) and fills the eight from it: kept even, so a preset keeps
+ * its column however the list is moved (knobs too), the chosen one among the eight, so the stock leaves it */
+FAR __attribute__((used)) static void window_top(u32 view)
+{
+    int preset = R8(view + 0x59), top = (int)R32(view + 0x5c) & ~1;
+    if (preset > 127)
+        return;
+    if (preset < top)
+        top = preset & ~1;
+    if (preset > top + 7)
+        top = (preset - 6) & ~1;
+    R32(view + 0x5c) = (u32)(top < 0 ? 0 : top > 120 ? 120 : top);
+}
+
+/* in front of that stock routine: window_top, then its first two instructions and on into it */
+__attribute__((naked, used)) void lp_window(void)
+{
+    __asm__("push {r0, lr}\n bl window_top\n pop.w {r0, lr}\n push.w {r4, r5, r6, r7, r8, sb, sl, lr}\n"
+            " add.w r6, r0, #0x12e0\n ldr.w pc, 1f\n .p2align 2\n 1: .word 0x280d0c81\n");
 }
 
 #define MODELS_NODE 0x28175358u         /* the model list's layer node */
@@ -578,11 +596,11 @@ __attribute__((used)) static u32 recolour(u32 w, u32 h, u32 colour)
 #define PL_DOWN 0x2818b408u
 #define PL_LINE 0x2818c0e0u             /* the upright line between setlists and presets, a rect widget */
 
-/* row i of side 0 (setlists) or 1 (presets, two columns of four): its card's box */
+/* row i of side 0 (setlists) or 1 (presets, four rows of two, read across): its card's box */
 static void box_of(int side, int i, int *x, int *y, int *w, int *h)
 {
-    *x = side ? 236 + 282 * (i >> 2) : 4;
-    *y = side ? 54 + 70 * (i & 3) : 52 + 36 * i;
+    *x = side ? 236 + 282 * (i & 1) : 4;
+    *y = side ? 54 + 70 * (i >> 1) : 52 + 36 * i;
     *w = side ? 278 : 224;
     *h = side ? 62 : 32;
 }
@@ -672,7 +690,7 @@ FAR static int cell(int side, int i, int *x, int *y, int *w, int *h)
 }
 
 /* row i of column side: its colour (0: none) and its edge's */
-static u16 model_ground(int side, int i, u16 *edge)
+FAR static u16 model_ground(int side, int i, u16 *edge)    /* a few reads: slow memory will do */
 {
     u32 widget = (side == 0 ? CATEGORIES : side == 1 ? TYPES : MODELS) + 0x30 * i;
     int sel = R8(widget + 0x18) == BOLD, cat = category();
@@ -757,13 +775,48 @@ static int ours(u16 c, int border)
     return 0;
 }
 
+/* n pixels of a row to `to` where black or an old card colour, two at a time: nearly all of a card, and most of them
+ * done already, so a pair like the last one costs no look-up */
+NEAR static void span(volatile u16 *p, int n, u16 to, int border)
+{
+    if (n && ((u32)p & 2)) {
+        if (ours(*p, border))
+            *p = to;
+        p++, n--;
+    }
+    u32 two = to * 0x10001u, seen = two, made = two;
+    for (; n >= 2; n -= 2, p += 2) {
+        u32 v = *(volatile u32 *)p;
+        if (v == two)
+            continue;
+        if (v != seen) {
+            u16 a = (u16)v, b = (u16)(v >> 16);
+            if (ours(a, border))
+                a = to;
+            if (ours(b, border))
+                b = to;
+            seen = v, made = a | (u32)b << 16;
+        }
+        if (made != v)
+            *(volatile u32 *)p = made;
+    }
+    if (n && ours(*p, border))
+        *p = to;
+}
+
 /* a card of colour c with a 2 px edge (radius 9), only where the frame is black or an old card colour; bar: the pill's
- * purple bar at its left */
+ * purple bar at its left. Between the corners a row is one colour */
 NEAR static void rounded(u16 *fb, int x, int y, int w, int h, u16 c, u16 edge, int bar)
 {
     volatile u16 *p = fb + y * 800 + x;
     for (int j = 0; j < h; j++, p += 800)
         for (int k = 0; k < w; k++) {
+            if (k == 9 && w > 18) {
+                int rim = j < 2 || j >= h - 2;
+                span(p + 9, w - 18, c ? rim ? edge : c : 0, !c || rim);
+                k = w - 10;
+                continue;
+            }
             u16 v = p[k];
             int cx = k < 9 ? 9 - k : k - (w - 10), cy = j < 9 ? 9 - j : j - (h - 10), out = c ? 0 : 1;
             u16 to = c;

@@ -32,7 +32,8 @@ FACE_STOPS = ((0.0, (80, 84, 96)), (0.55, (42, 45, 53)), (1.0, (22, 23, 28)))
 # the setters a hook covers: address, the hook's offset in the module
 HOOKS = {"text": (0x2808E008, 0), "image": (0x2808E678, 4), "rect": (0x2808EAB4, 8), "size": (0x2808EB24, 12),
          "slider": (0x2808DB28, 16),
-         "fill": (0x2808CFD8, 52), "picture": (0x2808E56C, 56)}
+         "fill": (0x2808CFD8, 52), "picture": (0x2808E56C, 56),
+         "window": (0x280D0C78, 172)}
 PRESETS_AT, OLD_PRESETS_AT = 60, 64                    # the preset list's paint and the old one
 SETTINGS_AT, OLD_SETTINGS_AT = 68, 72                  # Global Settings' paint and the old one
 MODELS_AT, OLD_MODELS_AT = 76, 80                      # the model list's paint and the old one

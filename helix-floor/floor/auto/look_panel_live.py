@@ -31,8 +31,8 @@ import look_panel as lp  # noqa: E402
 LDR_PC = bytes.fromhex("5ff800f0")                      # ldr.w pc, [pc]
 STOCK = {"text": "30b5044687b004ad", "image": "30b5044687b004ad", "rect": "30b5044687b004ad",
          "size": "30b5044687b004ad", "slider": "30b5044683b06d46",
-         "fill": "82b02de9f04782b0", "picture": "70b5144686b00546"}
-ORDER = ("picture", "fill", "size", "rect", "image", "text", "slider")     # a line's size before its position can move
+         "fill": "82b02de9f04782b0", "picture": "70b5144686b00546", "window": "2de9f04700f59756"}
+ORDER = ("window", "picture", "fill", "size", "rect", "image", "text", "slider")     # a line's size before its position can move
 PRESENT_LITERAL = 0x28156870 + 4
 # the home view's layer node (its address at NODE_AT): flags, paint, show / hide handler (+8), the view
 NODE_AT, HANDLER_STOCK, HOME_VIEW = 0x2818DBD8, 0x280D735D, 0x2818C21C
