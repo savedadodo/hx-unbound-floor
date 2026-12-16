@@ -14,7 +14,8 @@ Design note, read from the code and docs only. Nothing here was built or run on 
 
 The map's "unused" rests on about 80 sampled points that read as zeros on one Floor (2026-11-14), not on a scan of the
 range. So the room limit looks like the copy size, not the eMMC (the gap above the store is about 233,000 sectors, 114 MB),
-but that is **not verified**: a read-only scan of the range is check 1 below, and it has not been run.
+On 2026-12-16 a read-only scan of 255 samples (64 sectors every 0x200 sectors, `0x3C8100` to `0x3E7D00`, one eighth of
+the range, on a build without the NAM store) read all zeros: no data found. That is a sample, not proof every sector is free.
 
 ## Why the sums in the issue come out as they do
 
@@ -56,7 +57,7 @@ a different net at the wrong DSP cost. A fallback from a Lite block to the Full'
 
 ## To check before anyone writes code
 
-1. That the gap above `END_SEC` is really unused on a Floor (read-only scan of `0x3C8100..0x3E8100` for blank sectors).
+1. Read the rest of `0x3C8100..0x3E8100` if full coverage is wanted (1/8 sampled, all zeros; the stock firmware's use of the gap is unknown).
 2. `desc_check` behaviour on a longer descriptor in the older firmware (downgrade).
 3. The size of the change in `nam_store_cmd.s` / `nam_store_emmc.s` for `f = idx - (LO-1)` plus the variant offset, and in
    the editor's `floor_capture`.
