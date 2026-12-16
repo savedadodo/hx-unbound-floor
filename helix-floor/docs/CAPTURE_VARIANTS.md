@@ -12,7 +12,9 @@ Design note, read from the code and docs only. Nothing here was built or run on 
 - The store ends at `END_SEC = 0x3C8100`. `FIRMWARE_MAP.md` lists the sectors from there up to the picture store at
   `0x400000` (the gap `0x3b7607..0x400000` is past every partition) as unused.
 
-So the room limit is the copy size, not the eMMC: the gap above the store is about 233,000 sectors (about 114 MB).
+The map's "unused" rests on about 80 sampled points that read as zeros on one Floor (2026-11-14), not on a scan of the
+range. So the room limit looks like the copy size, not the eMMC (the gap above the store is about 233,000 sectors, 114 MB),
+but that is **not verified**: a read-only scan of the range is check 1 below, and it has not been run.
 
 ## Why the sums in the issue come out as they do
 
@@ -46,8 +48,10 @@ CRC and partial-update rules. More code than B for the same result.
 
 ## What a block plays when its version is missing
 
-Today a number whose file has the wrong kind is classified foreign and the block plays nothing. Recommendation: keep that
-(silent, bypassed) and show the missing version in the editor's capture list and on the Floor's name line, rather than play
+What the code shows today: `store_read_lite` answers -61 for a file that is not a Lite / Pedal (a Full is AFB's) and -60 for an
+empty one, and `nam_afb.s` clears the DSP's stale bit for a number that is not a Lite. It also treats a kind 2 file with any
+layer byte as a ready Lite, so a Lite block does not check the layer against the block. What a block then sounds like (silent
+or bypassed) was **not** read or run. Suggestion: make a missing version play nothing and show the missing version in the editor's capture list and on the Floor's name line, rather than play
 a different net at the wrong DSP cost. A fallback from a Lite block to the Full's number is not possible (different kernel).
 
 ## To check before anyone writes code
