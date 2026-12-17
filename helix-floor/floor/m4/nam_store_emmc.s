@@ -263,6 +263,36 @@ cl_ret6:
 cl_out:
     pop {r3-r7, pc}
 
+@ hdr_vol(r1 HDR, r4 f) -> r0 0 when the header belongs at file f: volume 0, idx = f + LO - 1; volume 1 (the version
+@ region), idx = the number n of file f = 1 + (n - LO) * VPLACES + place - 1, an amp id that is not 0 and the kind word
+@ (FMTKIND's high half) of that place (vplace_kind). Keeps r1, r4; clobbers r2, r3, r12.
+hdr_vol:
+    VOLW r3, VO_ID
+    ldr r0, [r1, #H_IDX]            @ u16 index and a zero pad
+    cbnz r3, 1f
+    adds r2, r4, #(LO - 1)
+    subs r0, r0, r2
+    bx lr
+1:  subs r2, r4, #1
+    movs r3, #VPLACES
+    udiv r12, r2, r3
+    mls r3, r12, r3, r2             @ the place - 1
+    add r12, r12, #LO               @ the number
+    subs r0, r0, r12
+    bne 2f
+    ldr r0, [r1, #H_AMP]
+    cbz r0, 3f
+    adr.w r2, vplace_kind
+    ldrh r2, [r2, r3, lsl #1]
+    ldrh r0, [r1, #(H_FMTKIND + 2)]
+    subs r0, r0, r2
+2:  bx lr
+3:  movs r0, #1
+    bx lr
+.balign 4
+vplace_kind:                        @ places 1..5: A2 Lite, Lite 16, Lite 14, Pedal, Full (nam_store.VPLACE_KIND)
+    .hword VPK1, VPK2, VPK3, VPK4, VPK5
+
 @ hdr_state(r4 f) -> ST_OK / ST_FOREIGN / ST_RESEND from HDR and V_LEN. NAM_STORE_LITE: a FMTKIND other than HW1 goes
 @ to hs_lite (kinds 2 / 3, nam_store.KINDS); kind 1 is checked as without the switch.
 hdr_state:
@@ -280,9 +310,8 @@ hdr_state:
 .else
     bne hs_foreign
 .endif
-    ldr r0, [r1, #H_IDX]            @ u16 index and a zero pad
-    adds r2, r4, #(LO - 1)
-    cmp r0, r2
+    bl hdr_vol                      @ the u16 index (and in the version region the amp id and kind)
+    cmp r0, #0
     bne hs_foreign
     ldr r0, [r1, #H_PLEN]
     ldr r2, =PLEN
@@ -340,9 +369,8 @@ hs_l0:
     cmp r3, #0
     bne hs_foreign
 hs_lidx:
-    ldr r0, [r1, #H_IDX]
-    adds r2, r4, #(LO - 1)
-    cmp r0, r2
+    bl hdr_vol
+    cmp r0, #0
     bne hs_foreign
     ldr r0, [r1, #H_PLEN]
     cmp r0, #LITE_PLEN
@@ -728,6 +756,9 @@ fx_out:
 fx_view:
     cmp r4, #0
     beq 2f
+    VOLW r1, VO_ID                  @ a version file is no number of the name cache or of AFB
+    cmp r1, #0
+    bne 2f
     adds r1, r4, #(LO - 1)
     ldr r12, =SB
     ldr r2, [r12, #SB_SEL]

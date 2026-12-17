@@ -547,6 +547,18 @@ v_ranges:
 .endif
     b vr_ok
 vr_list:
+    tst r4, #(1 << 16)              @ places 0 / 1; with it an idx, when given, is a number
+    beq vl_count
+    VAL r0, 16
+    cmp r0, #1
+    bhi vr_bad
+    tst r4, #(1 << 11)
+    beq vl_count
+    VAL r0, 11
+    bl idx_ok
+    cmp r0, #0
+    bne vr_out
+vl_count:
     tst r4, #(1 << 3)
     beq vr_ok
     VAL r0, 3
@@ -564,6 +576,15 @@ vr_begin:
     bne vr_bad                      @ kind 1: both keys, as without the switch
 vb_kind:
 .endif
+    tst r4, #(1 << 15)              @ an amp id (a version): not 0, and a number (key 11) to put it at
+    beq vb_noamp
+    VAL r0, 15
+    cmp r0, #0
+    beq vr_bad
+    VAL r0, 11
+    cmp r0, #-1
+    beq vr_bad
+vb_noamp:
     VAL r0, 11
     cmp r0, #-1
     beq 2f
@@ -589,6 +610,16 @@ vr_delete:
     bl idx_ok
     cmp r0, #0
     bne vr_out
+    tst r4, #(1 << 17)              @ a version slot: place 1..5, the cid when given (without: a damaged slot only)
+    beq vd_n
+    VAL r0, 17
+    subs r0, #1
+    cmp r0, #(VPLACES - 1)
+    bhi vr_bad
+    tst r4, #(1 << 9)
+    beq vr_ok
+    b vd_cid
+vd_n:
     tst r4, #(1 << 13)
     beq 3f
     VAL r0, 13
@@ -596,6 +627,7 @@ vr_delete:
     beq vr_ok                       @ flag 13: a damaged file, by number
 3:  tst r4, #(1 << 9)
     beq vr_bad
+vd_cid:
     LEN r0, 9
     cmp r0, #16
     bne vr_bad
@@ -825,6 +857,8 @@ op_table:                           @ {op, the switches it needs, the keys it ne
     .hword (1 << 3) | (1 << 11) | (1 << 12)
     .byte 0x09, FEAT_DEBUG
     .hword (1 << 11)
+    .byte 0x0A, 0                   @ SUMMARY (#76 part 3)
+    .hword 0
     .byte 0x40, FEAT_DEBUG
     .hword 0
     .byte 0x41, FEAT_DEBUG | FEAT_AFB
@@ -922,7 +956,9 @@ nc_sync:
     ldr r3, =MUTEX_LOCK
     blx r3
     bl nc_ttl                       @ the arm's time limit, before the op
+    bl vsel0
     bl dispatch
+    bl vsel0                        @ volume 0 again after a version op (keeps r0..r3)
     cmp r0, #0
     blt 1f                          @ an error the sync handler answers: the gate locks
     ldr r2, [r11, #PR_OP]
@@ -986,6 +1022,8 @@ dispatch:
     beq op_read
     cmp r0, #9
     beq op_select
+    cmp r0, #0x0A
+    beq op_summary
     cmp r0, #0x40
     beq op_staged_crc
     cmp r0, #0x41
@@ -1048,6 +1086,9 @@ d_occupied:
 d_locked:
     mvn r0, #67
     b d_ret
+d_amp:
+    mvn r0, #68                     @ -69: another amp's version is at that number
+    b d_ret
 
 @ --- 0 INFO: {1 fmt (nil: not mounted), 2 n, 3 file_max, 4 put_max, 5 mounted, 6 free, 7 staging {2 token, 3 got,
 @ 6 total} or nil, 8 uptime_ok, 10 layout, 14 armed, 15 vmap, 16.. the state block's words, 30 commit phase, 31 bytes
@@ -1058,6 +1099,8 @@ op_info:
     ldr r0, [r4, #C_PHASE]
     cmp r0, #1
     bne 1f
+    ldr r0, [r4, #S_VOL]            @ the commit's volume
+    bl vsel
     ldr r0, [r4, #C_SLOW]
     cmp r0, #0
     ite ne
@@ -1069,14 +1112,14 @@ op_info:
     mov r8, r0                      @ the commit ended (written and read back, or failed)
     bl nc_relock                    @ its writer is closed or aborted: the gate locks
     ldr r0, [r4, #C_F]
-    adds r0, #(LO - 1)
-    bl gen_if_sel
+    bl gen_f
     cmp r8, #0
     bne 2f
     bl sess_done                    @ the staging is free again
     b 2f
 1:  bl nc_mount
-2:  movs r0, #0
+2:  bl vsel0
+    movs r0, #0
     str r0, [sp]                    @ free
     ldr r0, [r5, #SB_MOUNT]
     cbz r0, 3f
@@ -1091,9 +1134,9 @@ op_info:
     movs r1, #0
     strb r1, [r7, #1]
 .if LITE
-    movs r1, #33                    @ the entries below
+    movs r1, #35                    @ the entries below
 .else
-    movs r1, #31                    @ the entries below
+    movs r1, #33                    @ the entries below
 .endif
     strb r1, [r7, #2]
     adds r0, r7, #3
@@ -1178,8 +1221,9 @@ op_info:
     ldr r2, [r4, #C_F]
     cmp r2, #0
     it ne
-    addne r2, #(LO - 1)
+    blne s_idx
     bl mp_kv
+    bl info_vol
 .if LITE
     bl info_lite
 .endif
@@ -1293,7 +1337,12 @@ op_list:
     it ne
     ldrne r9, [r6, #(8 * 3)]
     add r9, r8                      @ positions [start, start + count)
-    bl nc_mount
+    tst r3, #(1 << 16)
+    beq 1f
+    VAL r0, 16
+    cmp r0, #0
+    bne op_vlist
+1:  bl nc_mount
     ldr r7, =CACHE
     movs r0, #0x82
     strb r0, [r7]
@@ -1333,6 +1382,7 @@ ls_loop:
     mov r2, r0
     ldr r0, [sp, #8]
     ldr r1, [sp, #12]
+    adds r1, #(LO - 1)
     bl list_entry
     str r0, [sp, #8]
     ldr r0, [sp, #4]
@@ -1355,7 +1405,7 @@ ls_end:
     bl mp_kv
     b d_reply
 
-@ list_entry(r0 out, r1 f, r2 state) -> r0: one LIST entry from HDR
+@ list_entry(r0 out, r1 the user number, r2 state) -> r0: one LIST entry from HDR
 list_entry:
     push {r4-r6, lr}
     mov r4, r1
@@ -1364,7 +1414,7 @@ list_entry:
     movs r1, #0x88
     strb r1, [r0], #1
     movs r1, #11
-    adds r2, r4, #(LO - 1)
+    mov r2, r4
     bl mp_kv
     movs r1, #5
 .if LITE
@@ -1451,6 +1501,11 @@ op_begin:
     it ne
     ldrne r8, [r6, #(8 * 13)]       @ REPLACE
     VAL r9, 11
+    ldr r3, [r11, #PR_SEEN]
+    tst r3, #(1 << 15)
+    bne bg_version
+    movs r0, #0
+    str r0, [r4, #S_VOL]
     bl nc_mount
     cmp r9, #-1
     bne bg_number
@@ -1521,6 +1576,7 @@ bg_session:
     str r0, [r4, #S_KIND]
 .endif
     bl build_meta
+    bl meta_vol
     ldr r7, =REPLY
     movs r1, #0x83
     strb r1, [r7]
@@ -1529,7 +1585,7 @@ bg_session:
     VAL r2, 2
     bl mp_kv
     movs r1, #11
-    add r2, r9, #(LO - 1)
+    bl s_idx
     bl mp_kv
     movs r1, #4
     mov.w r2, #PUT_MAX
@@ -1698,7 +1754,14 @@ op_commit:
     VAL r8, 13
     ldr r0, [r4, #S_REPLACE]
     and r8, r8, r0                  @ REPLACE: given at BEGIN and at COMMIT
-1:  bl nc_mount
+1:  ldr r0, [r4, #S_VOL]
+    cbz r0, cm_n
+    bl vmount                       @ a version: its own volume; amp and place were checked at BEGIN (one session)
+    cmp r0, #2
+    bne d_notmounted
+    b cm_start
+cm_n:
+    bl nc_mount
     cmp r0, #2
     bne d_notmounted
     ldr r0, =META + H_CID
@@ -1729,14 +1792,13 @@ cm_loop:
     bgt cm_loop
     mov r9, r0
     ldr r0, [r4, #S_F]
-    adds r0, #(LO - 1)
-    bl gen_if_sel                   @ the file at that number changed (written, or deleted again)
+    bl gen_f                   @ the file at that number changed (written, or deleted again)
     movs r0, r9
     blt d_ret
     bl sess_done
     movs r0, #11
-    ldr r1, [r4, #S_F]
-    adds r1, #(LO - 1)
+    bl s_idx
+    mov r1, r2
     movs r2, #7
     ldr r3, [r4, #S_CRC]
     bl reply2
@@ -1748,21 +1810,19 @@ cm_nostart:                         @ a REPLACE that failed after its delete may
     bne d_ret
     mov r9, r0
     ldr r0, [r4, #S_F]
-    adds r0, #(LO - 1)
-    bl gen_if_sel
+    bl gen_f
     mov r0, r9
     b d_ret
 cm_split:
     ldr r0, [r4, #S_F]
-    adds r0, #(LO - 1)
-    bl gen_if_sel                   @ the old file is gone or going: AFB reads -64 until INFO ends the commit
+    bl gen_f                   @ the old file is gone or going: AFB reads -64 until INFO ends the commit
     ldr r0, [r4, #SLOW_REQ]
     str r0, [r4, #C_SLOW]
     movs r0, #0
     str r0, [r4, #SLOW_REQ]
     movs r0, #11
-    ldr r1, [r4, #S_F]
-    adds r1, #(LO - 1)
+    bl s_idx
+    mov r1, r2
     movs r2, #30
     movs r3, #1
     bl reply2
@@ -1796,6 +1856,9 @@ op_delete:
     ldr r0, [r4, #C_PHASE]
     cmp r0, #1
     beq d_busy
+    ldr r3, [r11, #PR_SEEN]
+    tst r3, #(1 << 17)
+    bne dl_version
     VAL r9, 11
     sub r9, r9, #(LO - 1)
     bl nc_mount
@@ -1842,6 +1905,538 @@ op_delete:
     add r1, r9, #(LO - 1)
     bl reply1
     b d_ret
+
+@ --- #76 part 3: the version region (volume 1 of the store core; nam_store.VBASE_SEC) --------------------------------
+@ A version op selects volume 1 (vsel / vmount) under IR mutex A; nc_sync makes volume 0 current again before the
+@ reply goes and before the name cache runs, so AFB, the idle path and every v0.10.0 op only ever see the store.
+
+@ vsel(r0 0 / 1) / vsel0(): VCUR = that volume's table (nam_store.VO; ce_init wrote both). Keeps r0..r3.
+vsel0:
+    push {r0-r3, r12, lr}
+    movs r0, #0
+    b 1f
+vsel:
+    push {r0-r3, r12, lr}
+1:  ldr r1, =VTAB0
+    cbz r0, 2f
+    ldr r1, =VTAB1
+2:  ldr r0, =VCUR
+    movs r2, #VO_SIZE
+    bl copy
+    pop {r0-r3, r12, pc}
+
+@ vmount() -> r0 VMOUNT (0 none, 1 read-only, 2 read-write): CE_MOUNT on volume 1, which stays current. Keeps r4..r11.
+vmount:
+    push {r4, lr}
+    movs r0, #1
+    bl vsel
+    CORE CE_MOUNT
+    pop {r4, pc}
+
+@ s_idx() -> r2 the session's user number: S_N for a version, else S_F + LO - 1. Keeps r0, r1, r3; clobbers r12.
+s_idx:
+    ldr r2, =SESS
+    ldr r12, [r2, #S_VOL]
+    tst r12, r12
+    bne 1f
+    ldr r2, [r2, #S_F]
+    adds r2, #(LO - 1)
+    bx lr
+1:  ldr r2, [r2, #S_N]
+    bx lr
+
+@ gen_f(r0 f in the session's volume): gen_if_sel(f + LO - 1) for the store; nothing for a version file (no number of
+@ the name cache or of AFB). Keeps r0..r3.
+gen_f:
+    push {r0, r1, r12, lr}
+    ldr r1, =SESS
+    ldr r1, [r1, #S_VOL]
+    cbnz r1, 1f
+    adds r0, #(LO - 1)
+    bl gen_if_sel
+1:  pop {r0, r1, r12, pc}
+
+@ meta_vol(): a version session's header (META from build_meta): idx = its number, the amp id, the header CRC again
+meta_vol:
+    push {r4, lr}
+    ldr r4, =SESS
+    ldr r0, [r4, #S_VOL]
+    cbz r0, 1f
+    ldr r1, =META
+    ldr r0, [r4, #S_N]
+    str r0, [r1, #H_IDX]
+    ldr r0, [r4, #S_AMP]
+    str r0, [r1, #H_AMP]
+    mov r0, r1
+    movs r1, #H_HCRC
+    movs r2, #0
+    bl crc
+    ldr r1, =META
+    str r0, [r1, #H_HCRC]
+1:  pop {r4, pc}
+
+@ vplace(r0 BEGIN's key 5, checked by kind_ok) -> r0 the version's place: 1 A2 Lite, 2 Lite 16, 3 Lite 14, 4 Pedal,
+@ 5 Full (nam_store.VPLACE_KIND)
+vplace:
+    and r1, r0, #0xFF
+    cmp r1, #1
+    beq 5f
+    cmp r1, #3
+    beq 4f
+    lsrs r0, r0, #8
+    cmp r0, #16
+    beq 2f
+    cmp r0, #14
+    beq 3f
+    movs r0, #1
+    bx lr
+2:  movs r0, #2
+    bx lr
+3:  movs r0, #3
+    bx lr
+4:  movs r0, #4
+    bx lr
+5:  movs r0, #5
+    bx lr
+
+@ BEGIN with key 15 (from op_begin; r8 REPLACE, r9 the number): the version of amp key 15 at that number, in the place
+@ of its kind word. A readable version of another amp at the number (state ok or needs-resend): -69. The place: empty,
+@ or with REPLACE anything (the scan leaves this amp's version or a slot of no readable amp); else -62 needs-fix /
+@ -67. Not mounted (blank while locked, or not ours): the session starts and COMMIT says.
+bg_version:
+    VAL r0, 5
+    bl vplace
+    str r0, [sp]                    @ the place
+    sub r0, r9, #LO
+    movs r1, #VPLACES
+    mul r0, r0, r1
+    str r0, [sp, #4]                @ the number's file before place 1
+    bl vmount
+    cmp r0, #0
+    beq bg_vsess
+    movs r0, #1
+    str r0, [sp, #8]
+bg_vscan:
+    ldr r0, [sp, #4]
+    ldr r1, [sp, #8]
+    add r0, r1
+    movs r1, #1
+    CORE CE_CLASSIFY
+    cmp r0, #0
+    blt d_io
+    cmp r0, #ST_OK
+    it ne
+    cmpne r0, #ST_RESEND
+    bne 1f
+    ldr r1, =HDR
+    ldr r1, [r1, #H_AMP]
+    VAL r2, 15
+    cmp r1, r2
+    bne d_amp
+1:  ldr r0, [sp, #8]
+    adds r0, #1
+    str r0, [sp, #8]
+    cmp r0, #VPLACES
+    bls bg_vscan
+    ldr r0, [sp, #4]
+    ldr r1, [sp]
+    add r0, r1
+    movs r1, #0
+    CORE CE_CLASSIFY
+    cmp r0, #0
+    blt d_io
+    cmp r0, #ST_EMPTY
+    beq bg_vsess
+    cmp r8, #0
+    bne bg_vsess
+    cmp r0, #ST_FIX
+    beq d_step
+    b d_occupied
+bg_vsess:
+    ldr r0, [sp, #4]
+    ldr r1, [sp]
+    add r9, r0, r1                  @ f in the version region
+    movs r0, #1
+    str r0, [r4, #S_VOL]
+    VAL r0, 11
+    str r0, [r4, #S_N]
+    VAL r0, 15
+    str r0, [r4, #S_AMP]
+    b bg_session
+
+@ DELETE with key 17 (from op_delete; armed, no commit running): {11 idx, 17 place, 9 cid} that slot when its header's
+@ id is the cid; {11 idx, 17 place} a slot that is damaged (G/G) only: {11 idx}. An empty slot or another id: -46.
+dl_version:
+    VAL r0, 11
+    sub r9, r0, #LO
+    movs r1, #VPLACES
+    mul r9, r9, r1
+    VAL r0, 17
+    add r9, r0                      @ f in the version region
+    bl vmount
+    cmp r0, #2
+    bne d_notmounted
+    mov r0, r9
+    movs r1, #1
+    CORE CE_CLASSIFY
+    cmp r0, #0
+    blt d_io
+    cmp r0, #ST_EMPTY
+    beq d_range
+    ldr r3, [r11, #PR_SEEN]
+    tst r3, #(1 << 9)
+    bne 1f
+    cmp r0, #ST_DAMAGED
+    bne d_bad                       @ no id: a damaged slot only
+    mov r0, r9
+    movs r1, #1
+    CORE CE_DELETE
+    b 2f
+1:  cmp r0, #ST_DAMAGED
+    beq d_bad
+    ldr r0, =HDR + H_CID
+    VAL r1, 9
+    movs r2, #16
+    bl cmp_bytes
+    cmp r0, #0
+    bne d_range                     @ not the version listed at that place
+    mov r0, r9
+    movs r1, #0
+    CORE CE_DELETE
+2:  cmp r0, #0
+    blt d_ret
+    movs r0, #11
+    VAL r1, 11
+    bl reply1
+    b d_ret
+
+@ LIST with key 16 = 1 (from op_list; r8 / r9 the positions [start, start + count)): file n (place 0) and the version
+@ slots 1..5 of every number in turn, or of number key 11 only; each entry with 42 place and, a version, 43 amp. A
+@ version slot that is damaged or not ours comes as {11 idx, 42 place, 16 state} only.
+op_vlist:
+    sub sp, #16                     @ [sp] n, +4 place, +8 the last n, +12 mounts (bit 0 store, bit 1 versions);
+    movs r0, #LO                    @ then op_list's: +16 position, +20 written, +24 out, +28 f
+    movs r1, #HI
+    ldr r3, [r11, #PR_SEEN]
+    tst r3, #(1 << 11)
+    beq 1f
+    VAL r0, 11
+    mov r1, r0
+1:  str r0, [sp]
+    str r1, [sp, #8]
+    bl nc_mount
+    cmp r0, #0
+    ite ne
+    movne r0, #1
+    moveq r0, #0
+    str r0, [sp, #12]
+    bl vmount
+    cmp r0, #0
+    ldr r1, [sp, #12]
+    it ne
+    orrne r1, #2
+    str r1, [sp, #12]
+    ldr r7, =CACHE
+    movs r0, #0x82
+    strb r0, [r7]
+    movs r0, #2
+    strb r0, [r7, #1]
+    movs r0, #0xDC                  @ array16; its count is written at the end
+    strb r0, [r7, #2]
+    movs r0, #0
+    str r0, [sp, #16]
+    str r0, [sp, #20]
+    str r0, [sp, #4]
+    adds r0, r7, #5
+    str r0, [sp, #24]
+vl_loop:
+    ldr r0, [sp, #4]
+    ldr r1, [sp, #12]
+    cbnz r0, 1f
+    tst r1, #1
+    beq vl_next
+    movs r0, #0
+    bl vsel
+    ldr r0, [sp]
+    subs r0, #(LO - 1)              @ file n
+    b 2f
+1:  tst r1, #2
+    beq vl_next
+    movs r0, #1
+    bl vsel
+    ldr r0, [sp]
+    subs r0, #LO
+    movs r1, #VPLACES
+    ldr r2, [sp, #4]
+    mla r0, r0, r1, r2              @ the number's version slot
+2:  str r0, [sp, #28]
+    movs r1, #0
+    CORE CE_CLASSIFY
+    cmp r0, #0
+    blt vl_next
+    cmp r0, #ST_EMPTY
+    beq vl_next
+    ldr r1, [sp, #16]
+    adds r2, r1, #1
+    str r2, [sp, #16]
+    cmp r1, r8
+    blo vl_next
+    cmp r1, r9
+    bhs vl_next
+    ldr r0, [sp, #28]
+    movs r1, #1
+    CORE CE_CLASSIFY
+    cmp r0, #0
+    blt vl_next
+    mov r2, r0
+    ldr r0, [sp, #24]
+    ldr r1, [sp]
+    ldr r3, [sp, #4]
+    bl vlist_entry
+    str r0, [sp, #24]
+    ldr r0, [sp, #20]
+    adds r0, #1
+    str r0, [sp, #20]
+vl_next:
+    ldr r0, [sp, #4]
+    adds r0, #1
+    cmp r0, #VPLACES
+    bls 3f
+    ldr r1, [sp]
+    adds r1, #1
+    str r1, [sp]
+    ldr r2, [sp, #8]
+    cmp r1, r2
+    bhi vl_end
+    movs r0, #0
+3:  str r0, [sp, #4]
+    b vl_loop
+vl_end:
+    bl vsel0
+    ldr r1, [sp, #20]
+    lsrs r2, r1, #8
+    strb r2, [r7, #3]
+    strb r1, [r7, #4]
+    ldr r0, [sp, #24]
+    movs r1, #1
+    ldr r2, [sp, #16]
+    bl mp_kv
+    add sp, #16
+    b d_reply
+
+@ vlist_entry(r0 out, r1 the number, r2 state, r3 place) -> r0: one LIST entry of a version Floor
+vlist_entry:
+    push {r3-r7, lr}
+    mov r4, r1
+    mov r5, r2
+    mov r6, r3
+    mov r7, r0
+    cbz r6, 1f
+    cmp r5, #ST_DAMAGED
+    it ne
+    cmpne r5, #ST_FOREIGN
+    beq 2f
+1:  mov r1, r4
+    mov r2, r5
+    bl list_entry
+    movs r1, #0x8A
+    cmp r6, #0
+    it eq
+    moveq r1, #0x89
+    strb r1, [r7]                   @ list_entry's 8 keys and 42 (and 43)
+    movs r1, #42
+    mov r2, r6
+    bl mp_kv
+    cbz r6, 3f
+    movs r1, #43
+    ldr r2, =HDR
+    ldr r2, [r2, #H_AMP]
+    bl mp_kv
+3:  pop {r3-r7, pc}
+2:  movs r1, #0x83
+    strb r1, [r0], #1
+    movs r1, #11
+    mov r2, r4
+    bl mp_kv
+    movs r1, #42
+    mov r2, r6
+    bl mp_kv
+    movs r1, #16
+    mov r2, r5
+    bl mp_kv
+    pop {r3-r7, pc}
+
+@ --- 0x0A SUMMARY: {2: [{11 idx, 38 mask, 41 bad, 43 amp}, ...], 1: total}, one entry per used number in number order.
+@ mask: bit 0 file n, bit k the version slot of place k; bad: those slots that are damaged or not ours; amp: the amp id
+@ of the first readable version (0: none). Built in CACHE (128 entries: at most 1,800 bytes).
+op_summary:
+    ldr r0, [r4, #C_PHASE]
+    cmp r0, #1
+    beq d_busy
+    sub sp, #16                     @ [sp] n, +4 mask, +8 bad, +12 amp; +16 entries, +20 out, +24 versions mounted,
+    bl nc_mount                     @ +28 store mounted
+    str r0, [sp, #28]
+    bl vmount
+    str r0, [sp, #24]
+    ldr r7, =CACHE
+    movs r0, #0x82
+    strb r0, [r7]
+    movs r0, #2
+    strb r0, [r7, #1]
+    movs r0, #0xDC
+    strb r0, [r7, #2]
+    adds r0, r7, #5
+    str r0, [sp, #20]
+    movs r0, #0
+    str r0, [sp, #16]
+    movs r0, #LO
+    str r0, [sp]
+sm_num:
+    movs r0, #0
+    str r0, [sp, #4]
+    str r0, [sp, #8]
+    str r0, [sp, #12]
+    ldr r0, [sp, #28]
+    cmp r0, #0
+    beq 1f
+    movs r0, #0
+    bl vsel
+    ldr r0, [sp]
+    subs r0, #(LO - 1)
+    movs r1, #0
+    CORE CE_CLASSIFY
+    cmp r0, #0
+    blt 1f
+    cmp r0, #ST_EMPTY
+    beq 1f
+    movs r0, #1
+    str r0, [sp, #4]
+1:  ldr r0, [sp, #24]
+    cmp r0, #0
+    beq sm_put
+    movs r0, #1
+    bl vsel
+    mov.w r8, #1
+sm_place:
+    ldr r0, [sp]
+    subs r0, #LO
+    movs r1, #VPLACES
+    mla r0, r0, r1, r8
+    movs r1, #1
+    CORE CE_CLASSIFY
+    cmp r0, #0
+    blt sm_pnext
+    cmp r0, #ST_EMPTY
+    beq sm_pnext
+    movs r1, #1
+    lsl r1, r1, r8
+    ldr r2, [sp, #4]
+    orrs r2, r1
+    str r2, [sp, #4]
+    cmp r0, #ST_DAMAGED
+    it ne
+    cmpne r0, #ST_FOREIGN
+    bne 2f
+    ldr r2, [sp, #8]
+    orrs r2, r1
+    str r2, [sp, #8]
+    b sm_pnext
+2:  ldr r2, [sp, #12]
+    cmp r2, #0
+    bne sm_pnext
+    ldr r2, =HDR
+    ldr r2, [r2, #H_AMP]
+    str r2, [sp, #12]
+sm_pnext:
+    add r8, #1
+    cmp r8, #VPLACES
+    bls sm_place
+sm_put:
+    ldr r0, [sp, #4]
+    cmp r0, #0
+    beq sm_next
+    ldr r0, [sp, #20]
+    movs r1, #0x84
+    strb r1, [r0], #1
+    movs r1, #11
+    ldr r2, [sp]
+    bl mp_kv
+    movs r1, #38
+    ldr r2, [sp, #4]
+    bl mp_kv
+    movs r1, #41
+    ldr r2, [sp, #8]
+    bl mp_kv
+    movs r1, #43
+    ldr r2, [sp, #12]
+    bl mp_kv
+    str r0, [sp, #20]
+    ldr r0, [sp, #16]
+    adds r0, #1
+    str r0, [sp, #16]
+sm_next:
+    ldr r0, [sp]
+    adds r0, #1
+    str r0, [sp]
+    cmp r0, #HI
+    bls sm_num
+    bl vsel0
+    ldr r1, [sp, #16]
+    lsrs r2, r1, #8
+    strb r2, [r7, #3]
+    strb r1, [r7, #4]
+    ldr r0, [sp, #20]
+    movs r1, #1
+    ldr r2, [sp, #16]
+    bl mp_kv
+    add sp, #16
+    b d_reply
+
+@ info_vol(r0 the reply's end) -> r0 advanced: INFO 39 vmounted (1 mounted; 2 blank: the first armed version write
+@ formats it; 0 neither) and 40 vfree (free version slots). While a split COMMIT runs: 39 from VMOUNT, 40 0 (no reads).
+info_vol:
+    push {r4, r5, r8, lr}
+    mov r8, r0
+    movs r5, #0
+    ldr r0, =SESS
+    ldr r0, [r0, #C_PHASE]
+    cmp r0, #1
+    bne 1f
+    ldr r4, =VMOUNT
+    ldr r4, [r4]
+    cbz r4, 3f
+    movs r4, #1
+    b 3f
+1:  ldr r0, =VMOUNT
+    ldr r0, [r0]
+    cbnz r0, 2f
+    movs r0, #1                     @ not mounted: an empty descriptor file says blank (no blank scan per INFO)
+    bl vsel
+    movs r0, #0
+    movs r1, #0
+    CORE CE_CLASSIFY
+    movs r4, #2
+    cmp r0, #ST_EMPTY
+    beq 3f
+2:  bl vmount
+    mov r4, r0
+    cbz r4, 3f
+    movs r4, #1
+    CORE CE_FREE
+    cmp r0, #0
+    it gt
+    movgt r5, r0
+3:  bl vsel0
+    mov r0, r8
+    movs r1, #39
+    mov r2, r4
+    bl mp_kv
+    movs r1, #40
+    mov r2, r5
+    bl mp_kv
+    pop {r4, r5, r8, pc}
+
+.ltorg
 
 @ --- 7 READ {11 idx, 3 offset, 12 len}: bin16 of the payload's bytes [offset, offset + len)
 op_read:
@@ -2341,6 +2936,12 @@ nc_relock:
     it ne
     movne r0, #1
     str r0, [r12, #SB_MOUNT]
+    ldr r12, =VMOUNT                @ the version region's mount: 2 -> 1 as well
+    ldr r0, [r12]
+    cmp r0, #0
+    it ne
+    movne r0, #1
+    str r0, [r12]
 1:  pop {r0, r1}
     bx lr
 

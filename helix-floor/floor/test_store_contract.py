@@ -26,7 +26,11 @@ OPS_FW = dict(INFO=0, LIST=1, BEGIN=2, PUT=3, COMMIT=4, ABORT=5, DELETE=6, READ=
 # the debug twin's ops the editor never sends, so not in its contract: CLEAR_OLD (0x4B, key 12 CLEAR_MAGIC) clears an
 # FN6c store (a host tool outside the repository sends it)
 TWIN_ONLY_FW = {"CLEAR_OLD": 0x4B, "POOL": 0x4C}     # POOL (NAM_STORE_LITE): the Lite feed's debug push (a host tool outside the repository)
-FW_ONLY_INFO_LITE = {"pool_caps": 36, "feed": 37}   # NAM_STORE_LITE: the caps / highest entry ends, the feed's words
+FW_ONLY_INFO_LITE = {"pool_caps": 36, "feed": 37}
+# #76 part 3, the version region: proposed with hx-edit-unbound#81 (floor_store_contract's last section). An editor
+# without that section has none of these; one with it must name the same numbers.
+VERSION_OPS_FW = {"SUMMARY": 0x0A}
+VERSION_INFO_FW = {"vmounted": 39, "vfree": 40}   # NAM_STORE_LITE: the caps / highest entry ends, the feed's words
 # the keys each operation requires (the validator's op_table masks), by the contract's request-key names
 NEEDS = dict(INFO=(), LIST=(), BEGIN=("token", "kind", "total", "crc", "name", "cid", "layout", "idx", "vmap"),
              PUT=("token", "offset", "data"), COMMIT=("token",), ABORT=(), DELETE=("idx",),
@@ -70,9 +74,12 @@ def op_table():
 def test_contract_command_and_ops():
     K = contract()
     assert K.COMMAND == NS.CMD == 0x13
-    assert K.OP == OPS_FW, {k: (K.OP.get(k), OPS_FW.get(k)) for k in set(K.OP) | set(OPS_FW) if K.OP.get(k) != OPS_FW.get(k)}
+    kop = {k: v for k, v in K.OP.items() if k not in VERSION_OPS_FW}
+    assert kop == OPS_FW, {k: (kop.get(k), OPS_FW.get(k)) for k in set(kop) | set(OPS_FW) if kop.get(k) != OPS_FW.get(k)}
+    assert all(K.OP[k] == v for k, v in VERSION_OPS_FW.items() if k in K.OP)
     table = op_table()
-    assert set(table) == set(OPS_FW.values()) | set(TWIN_ONLY_FW.values()),         sorted(set(table) ^ (set(OPS_FW.values()) | set(TWIN_ONLY_FW.values())))
+    want = set(OPS_FW.values()) | set(TWIN_ONLY_FW.values()) | set(VERSION_OPS_FW.values())
+    assert set(table) == want, sorted(set(table) ^ want)
     assert not set(TWIN_ONLY_FW.values()) & set(K.OP.values()), "a twin-only op number is the contract's"
     debug = {op for op, (feats, _) in table.items() if "FEAT_DEBUG" in feats}
     assert debug == set(K.DEBUG_OPS) | {K.OP["SELECT"]} | set(TWIN_ONLY_FW.values()) and K.OP["ARM_WRITES"] not in debug         and table[0x48][0] == ()
@@ -100,6 +107,8 @@ def test_contract_keys():
     assert R["idle_st"] == 35 and R["idle_st"] in info          # INFO's idle-mount state: shared with the editor
     only = set(FW_ONLY_INFO_LITE.values()) if fl.lite else set()
     assert not only & set(R.values()) and only <= set(info)
+    assert set(VERSION_INFO_FW.values()) <= set(info) and all(R[k] == v for k, v in VERSION_INFO_FW.items() if k in R)
+    only |= set(VERSION_INFO_FW.values())
     assert set(info) - only <= set(R.values()), sorted(set(info) - set(R.values()))
     assert (info[R["fmt"]], info[R["n"]], info[R["file_max"]], info[R["put_max"]], info[R["mounted"]], info[R["free"]],
             info[R["layout"]], info[R["vmap"]], info[R["armed"]], info[R["staging"]]) == (

@@ -258,7 +258,8 @@ VARS = dict(TOKEN=0x00, UPLATCH=0x04, RDCRC=0x08, KA=0x0C, KB=0x10, COPY=0x14, L
             ARMT=0x1C)                  # ARMT: the arm's time (micros, when its rescan ended), for ARM_TTL_US
 SESS = dict(S_ACTIVE=0x00, S_TOKEN=0x04, S_TOTAL=0x08, S_RECV=0x0C, S_LASTOFF=0x10, S_LASTLEN=0x14, S_F=0x18,
             S_REPLACE=0x1C, S_CRC=0x20, C_PHASE=0x24, C_DONE=0x28, C_RESULT=0x2C, C_F=0x30, C_SLOW=0x34,
-            SLOW_REQ=0x38, S_KIND=0x3C)    # S_KIND (NAM_STORE_LITE): BEGIN's key 5, kind | layer << 8
+            SLOW_REQ=0x38, S_KIND=0x3C,    # S_KIND (NAM_STORE_LITE): BEGIN's key 5, kind | layer << 8
+            S_VOL=0x40, S_N=0x44, S_AMP=0x48)  # a version session (BEGIN key 15): volume 1, its number and amp id
 STAGING = SB + 0x2000                   # RAM staging (48 KB, interface)
 STAGING_END = SB + 0xE000
 # The name cache (after AFB's buffers, which end at SB + TITLE_OFF): one TITLE_ENTRY-byte entry per number, entry i for
@@ -449,6 +450,7 @@ def preamble(lite=False):
     eq.update({f"DESC_W{i}": w for i, w in enumerate(struct.unpack("<8I", DESC))})
     eq.update({f"OLD_DESC_W{i}": w for i, w in enumerate(struct.unpack("<8I", OLD_DESC))})
     eq.update({f"VDESC_W{i}": w for i, w in enumerate(struct.unpack("<8I", VDESC))})
+    eq.update({f"VPK{k}": kind | layer << 8 for k, (kind, layer) in VPLACE_KIND.items()})
     lines = [".syntax unified", ".thumb", ".text"] + [f".equ {k}, {v:#x}" for k, v in eq.items()]
     return "\n".join(lines) + "\n"
 

@@ -135,7 +135,7 @@ def upload(fl, seed, idx=-1, replace=False, token=77, put_max=NS.PUT_MAX, commit
     return fl.op(c)
 
 
-INFO_KEYS = {1, 2, 3, 4, 5, 6, 7, 8, 10, 14, 15} | set(range(16, 36))
+INFO_KEYS = {1, 2, 3, 4, 5, 6, 7, 8, 10, 14, 15} | set(range(16, 36)) | {39, 40}     # 39 / 40: the version region (#76 part 3)
 
 
 # --- the client's flows ---------------------------------------------------------------------------------------------
@@ -2953,7 +2953,7 @@ MUTANTS = [  # (part, old, new, what)
     ("cmd", "    cmp r2, r3\n    bne sy_nothing\n    ldr r2, =VARS", "    cmp r2, r3\n    nop\n    ldr r2, =VARS", "per-boot word (sync)"),
     ("cmd", "    ldr r0, [r5, #SB_WGATE]\n    cmp r0, #1\n    bne d_locked\n    ldr r0, [r4, #C_PHASE]\n    cmp r0, #1\n    beq d_busy\n    ldr r0, [r4, #S_ACTIVE]",
      "    ldr r0, [r5, #SB_WGATE]\n    cmp r0, #1\n    nop\n    ldr r0, [r4, #C_PHASE]\n    cmp r0, #1\n    beq d_busy\n    ldr r0, [r4, #S_ACTIVE]", "COMMIT WGATE"),
-    ("cmd", "    bne d_locked\n    ldr r0, [r4, #C_PHASE]\n    cmp r0, #1\n    beq d_busy\n    VAL r9, 11", "    nop\n    ldr r0, [r4, #C_PHASE]\n    cmp r0, #1\n    beq d_busy\n    VAL r9, 11", "DELETE WGATE"),
+    ("cmd", "    bne d_locked\n    ldr r0, [r4, #C_PHASE]\n    cmp r0, #1\n    beq d_busy\n    ldr r3, [r11, #PR_SEEN]\n    tst r3, #(1 << 17)", "    nop\n    ldr r0, [r4, #C_PHASE]\n    cmp r0, #1\n    beq d_busy\n    ldr r3, [r11, #PR_SEEN]\n    tst r3, #(1 << 17)", "DELETE WGATE"),
     ("emmc", "    cmp r5, #1\n    beq mt_rw", "    b mt_rw\n    nop", "read-only mount while locked"),
     ("emmc", "    beq cl_damaged                  @ G/G", "    beq cl_clean", "G/G cell"),
     ("emmc", "    cmp r7, #K_G\n    bne cl_clean                    @ V/V, V/Z: no repair", "    b cl_clean\n    nop", "V/G cell"),
@@ -3058,7 +3058,7 @@ MUTANTS = [  # (part, old, new, what)
     ("emmc", "    bne 1f\n    ldr r2, [r12, #SB_GEN]", "    b 1f\n    ldr r2, [r12, #SB_GEN]", "fix: no GEN at SEL / LASTRD"),
     ("emmc", "    it ne\n    cmpne r1, r3", "    nop\n    nop", "fix: LASTRD not compared"),
     ("emmc", "    str r3, [r2, #SB_DIRTY]\n2:  bx lr", "    nop\n2:  bx lr", "fix: the fixed number not marked"),
-    ("emmc", "    cmp r4, #0\n    beq 2f\n    adds r1, r4, #(LO - 1)", "    cmp r4, #0\n    nop\n    adds r1, r4, #(LO - 1)",
+    ("emmc", "    cmp r4, #0\n    beq 2f\n    VOLW r1, VO_ID", "    cmp r4, #0\n    nop\n    VOLW r1, VO_ID",
      "fix: the descriptor taken for a number"),
     ("cmd", "    CORE CE_TORN\n    cmp r0, #0\n    blt d_ret\n    VAL r0, 11\n    bl gen_if_sel",
      "    CORE CE_TORN\n    cmp r0, #0\n    blt d_ret\n    VAL r0, 11\n    nop", "debug: TORN leaves the view"),
