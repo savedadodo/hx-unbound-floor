@@ -444,7 +444,7 @@ v_pairs:
     beq v_bad
     mov r4, r0
     cmp r7, #PR_KEYS
-    bhs v_next                      @ keys 16 and up: read and ignored
+    bhs v_next                      @ keys 24 and up: read and ignored
     ldr r0, [r11, #PR_SEEN]
     movs r3, #1
     lsls r3, r7

@@ -32,7 +32,8 @@ clear the old one last (the way `CLEAR_OLD` treats the format 1 store today). Ne
 assert, the descriptor format and the editor's reading of the geometry to change together.
 
 **B. One file per variant, same file size (recommended).** Keep `SPF` and the file format. Give each number five
-variant files: file `n` (as today), then `n + 128 * k` for k = 1..4 (Full, Lite, Lite 16, Lite 14, Pedal by a fixed order).
+variant files: file `n` (as today), then `n + 128 * k` for k = 1..5 (Full, Lite, Lite 16, Lite 14, Pedal by a fixed order).
+(Superseded: the settled layout, a region of its own, is in "Floor side of the settled contract" below.)
 Files in use: 1 + 5 x 128 = 641, ending at sector `0x3C0000 + 641 x 0x100 = 0x3E8100`, still 24,000+ sectors below
 `0x400000`. The "list" is the index arithmetic, so no new on-card structure and no new commit logic.
 - Existing v0.10.0 stores keep working untouched: the files are where they were. Only the descriptor changes (NF 129 ->
@@ -54,6 +55,43 @@ empty one, and `nam_afb.s` clears the DSP's stale bit for a number that is not a
 layer byte as a ready Lite, so a Lite block does not check the layer against the block. What a block then sounds like (silent
 or bypassed) was **not** read or run. Suggestion: make a missing version play nothing and show the missing version in the editor's capture list and on the Floor's name line, rather than play
 a different net at the wrong DSP cost. A fallback from a Lite block to the Full's number is not possible (different kernel).
+
+## Floor side of the settled contract (2026-12-17)
+
+Settled on #76 with Suddl3's HX Edit draft (Suddl3/hx-edit-unbound#81): B, with the version files in a region of their
+own from `0x3C8100` to `0x3F0200` (641 files of `0x100` sectors: file 0 a descriptor of its own, then 128 numbers x 5
+places, place k = 1..5 for A2 Lite, Lite 16, Lite 14, Pedal, Full), an amp id at header bytes `0x1C..0x1F`, refusal -69
+for another amp's number, and new keys (request 15 amp, 16 places, 17 place; reply 36..41). File n in the present store
+stays for v0.10.0 captures. A read-only read of all 164,096 sectors of the region on 2026-12-16 found only zeros.
+
+**Done (local, not on a Floor):** the parser reads request keys 0..23 (`PR_KEYS` 24; it ignored 16 and up before).
+
+**Code room.** In the widest valid build (`--mix SMNLFIV`, 2026-12-17) the store's command and eMMC parts take
+9,408 B of the tables' hole and 31,792 B of the hole is free (`0x10016a88..0x1001e6b8`); `MNLFI` lays out the same.
+
+**SDRAM room is the tight part.** The store's own 4 KB (`nam_store.REGION`) is full to `ST + 0xF80`. A second rJFS
+volume needs its own fs object (0x7C B), handle (0x58 B) and two lock bytes per file: 1,282 B for 641 files, against
+the 264 B that `LOCKS` has now. Two ways:
+- re-initialise the one fs object with the other base when an operation names the version region
+  (`rjfs_init_buffered` only sets the geometry, no card access), with a lock area of 1,282 B found elsewhere in FN's
+  SDRAM block (the 224 KB from `SB`: staging, AFB's buffers and the name cache leave no named gap; to be measured);
+- or five volumes of 129 files (one per place, each with its own descriptor) that fit today's lock area, at the cost of
+  four more slots: the region would end at `0x3F0600`, past the agreed `0x3F0200` and past what was read.
+
+**The DSP side is the real limit.** The Lite feed keeps one Lite or Pedal per number in each DSP's pool
+(`nam_afb.POOL_*`: 128 flags and 128 x 2,048 words below the Full reserve). A number with an A2 Lite, a Lite 16, a
+Lite 14 and a Pedal has four nets for one pool slot, so two blocks on one number with different versions cannot both
+play. Choices, none decided:
+- the pool becomes a cache of the versions the current preset uses, keyed by number and place (the feed already reads
+  per number on demand; the keying and the flag table change, and the kernels' read of the pool too);
+- one version per number in the pool at a time, and the block whose version is not there plays nothing (simple, and
+  matches "silence when missing", but a preset with two versions of one amp loses one);
+- or the blocks keep reading file n only, and the version files are kept for HX Edit to swap in (no DSP change, but
+  then the store holds versions the Floor never plays).
+The Full has its own path (AFB, one Full a DSP) with no pool slot to share, but its read (file n today) must learn
+place 5 too.
+
+**What a block plays when its version is missing** is still to be run on a Floor (in RAM) before anyone promises silence.
 
 ## To check before anyone writes code
 

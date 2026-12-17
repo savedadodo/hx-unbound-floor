@@ -519,7 +519,8 @@ def test_error_bad_params():
                 b"\x84\x01\x03\x02\x01\x03\x00\x04\xc4\x05ab",        # data declared longer than the message
                 b"\x84\x01\x03\x02\x01\x03\x00\x04\xda\x00\x09abc", b"\x84\x01\x03\x02\x01\x03\x00\x04\xa3ab"):
         assert fl.raw_request(raw) == ("err", -3), raw
-    assert fl.op({1: 0x4A, 13: 1, 20: 7, 99: b"x"}) == ("ok", {13: 1})     # keys 16 and up: ignored
+    assert fl.op({1: 0x4A, 13: 1, 20: 7, 99: b"x"}) == ("ok", {13: 1})     # keys 24 and up: ignored; 16 to 23 parsed, unused
+    assert fl.op({1: 0x4A, 13: 1, 30: 7, 99: b"x"}) == ("ok", {13: 1})
     assert fl.arm() == ("ok", {14: 1})                     # (a -3 of the sync handler above locked the gate)
     assert fl.op({1: 6, 11: 1, 13: 1}) == ("err", -3)                     # flag 13 on a file that is not damaged
     assert {T.slot_of(x) for x, _, _ in fl.writes} <= {0}      # only arming's format of the blank range

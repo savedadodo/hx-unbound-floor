@@ -291,8 +291,9 @@ assert max(VARS.values()) + 4 <= REGION["VARS"][1] and max(SESS.values()) + 4 <=
 
 # --- the parse record in the dispatcher's request context (ctx + 0x10 .. 0x170) ------------------
 PR_SEEN, PR_OP, PR_VALS = 0x10, 0x14, 0x20      # key k: value / pointer at PR_VALS + 8k, length (or -1: int) at +4
-PR_KEYS = 16
+PR_KEYS = 24                                    # keys 0..23 are parsed (16 and 17 for the version region: #76 part 3); 24 up: ignored
 assert PR_VALS + 8 * PR_KEYS <= 0x170
+assert PR_VALS + 8 * PR_KEYS - PR_SEEN < 256    # the parse record's clear is one `movs r1, #imm8`
 
 # The file states (LIST key 16 = the client's STATES numbering; EMPTY is never listed)
 ST_OK, ST_DAMAGED, ST_FOREIGN, ST_RESEND, ST_FIX, ST_EMPTY = 0, 1, 2, 3, 4, 0xFF
