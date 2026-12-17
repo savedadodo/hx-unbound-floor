@@ -330,6 +330,16 @@ assert vfile(LO, 1) == 1 and vfile(HI, VPLACES) == VNF - 1 and vsector(HI, VPLAC
 VREGION = dict(VCACHE=(SB + 0x200, 0x800), VFS=(SB + 0xA00, 0x7C), VLOCKS=(SB + 0xA80, 0x508),
                VHANDLE=(SB + 0xF88, 0x58))                              # to SB + 0xFE0
 VLOCKS_N = 2 * VNF
+# The volume tables (ce_init writes both at boot; no store or AFB word lives in SB + SB_LEN .. SB + 0x200): the eMMC
+# core reads the current volume's words from VCUR only (VOLW), and a version op copies VTAB1 there after taking IR mutex
+# A and VTAB0 back before it lets go, so AFB, the idle path and every v0.10.0 op always see volume 0. VMOUNT is the
+# version volume's mount (0 none, 1 read-only, 2 read-write: SB_MOUNT's meaning); VO_MOUNT points at the volume's word.
+VO = dict(FS=0x00, LOCKS=0x04, HANDLE=0x08, BASE=0x0C, NF=0x10, CACHE=0x14, DESC=0x18, MOUNT=0x1C, LOCKSN=0x20,
+          TOTAL=0x24, ID=0x28, LOCKSZ=0x2C)    # LOCKSZ: the lock region's whole length (zeroed by fs_init)
+VO_SIZE = 0x30
+VTAB0, VTAB1, VCUR, VMOUNT = SB + 0x100, SB + 0x130, SB + 0x160, SB + 0x190
+assert max(VO.values()) + 4 <= VO_SIZE and VTAB1 == VTAB0 + VO_SIZE and VCUR == VTAB1 + VO_SIZE
+assert VMOUNT == VCUR + VO_SIZE and VMOUNT + 4 <= VREGION["VCACHE"][0]
 _vspans = sorted(VREGION.values())
 assert VLOCKS_N <= VREGION["VLOCKS"][1] and VREGION["VCACHE"][1] == 512 << CACHE_LOG2
 assert VREGION["VFS"][1] == REGION["FS"][1] and VREGION["VHANDLE"][1] == REGION["HANDLE"][1]
@@ -427,12 +437,18 @@ def preamble(lite=False):
     eq.update({f"SB_{k}": v for k, v in SB_OFF.items()})
     for k, (a, n) in REGION.items():
         eq[k], eq[k + "_LEN"] = a, n
+    for k, (a, n) in VREGION.items():
+        eq[k], eq[k + "_LEN"] = a, n
+    eq.update({f"VO_{k}": v for k, v in VO.items()})
+    eq.update({"VO_SIZE": VO_SIZE, "VTAB0": VTAB0, "VTAB1": VTAB1, "VCUR": VCUR, "VMOUNT": VMOUNT, "VBASE_SEC": VBASE_SEC,
+               "VNF": VNF, "VLOCKS_N": VLOCKS_N, "VTOTAL_SEC": VNF * SPF, "VPLACES": VPLACES})
     eq.update({f"V_{k}": v for k, v in VARS.items()})
     eq.update(SESS)
     eq.update(FW)
     eq.update({f"CE_{k}": i for i, k in enumerate(CE_LITE)})
     eq.update({f"DESC_W{i}": w for i, w in enumerate(struct.unpack("<8I", DESC))})
     eq.update({f"OLD_DESC_W{i}": w for i, w in enumerate(struct.unpack("<8I", OLD_DESC))})
+    eq.update({f"VDESC_W{i}": w for i, w in enumerate(struct.unpack("<8I", VDESC))})
     lines = [".syntax unified", ".thumb", ".text"] + [f".equ {k}, {v:#x}" for k, v in eq.items()]
     return "\n".join(lines) + "\n"
 

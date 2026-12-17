@@ -18,6 +18,14 @@
 @ NAM_STORE_LITE (`.if LITE`): hdr_state takes kinds 2 / 3 (hs_lite), the read-back and READ use the kind's PLEN,
 @ ce_read_capture refuses kinds 2 / 3, ce_read_lite (CE_RLITE) reads them, fx_view sets LDIRTY. Out: The Full store's bytes.
 
+@ Two volumes (#76 part 3): 0 the store above, 1 the version region (VBASE_SEC, VNF files, its own fs / cache / locks /
+@ handle / descriptor / mount word). Every word that differs between them is read from VCUR, the current volume's
+@ table (nam_store.VO): volume 0 outside a version op, always for AFB and the idle path (IR mutex A serialises them).
+.macro VOLW rd, off                 @ rd = the current volume's word at VO_off
+    ldr \rd, =VCUR
+    ldr \rd, [\rd, #\off]
+.endm
+
 ce_table:                           @ the core's entries, 4 bytes each (the command module calls nc_core + 4 * CE_*)
     b.w ce_init                     @ CE_INIT     ()
     b.w ce_mount                    @ CE_MOUNT    () -> SB_MOUNT
@@ -42,30 +50,105 @@ ce_table:                           @ the core's entries, 4 bytes each (the comm
 @ handle zeroed. Called by nc_init at boot.
 ce_init:
     push {r4, lr}
-    sub sp, #16
+    ldr r4, =VTAB0                  @ volume 0: the store
+    ldr r0, =FS
+    str r0, [r4, #VO_FS]
     ldr r0, =LOCKS
-    movw r1, #LOCKS_LEN
-    bl zero
+    str r0, [r4, #VO_LOCKS]
     ldr r0, =HANDLE
-    movs r1, #HANDLE_LEN
-    bl zero
-    ldr r0, =TOTAL_SEC
-    str r0, [sp]
-    mov.w r0, #SPF
-    str r0, [sp, #4]
+    str r0, [r4, #VO_HANDLE]
+    ldr r0, =BASE_SEC
+    str r0, [r4, #VO_BASE]
+    movs r0, #NF
+    str r0, [r4, #VO_NF]
     ldr r0, =CACHE
-    str r0, [sp, #8]
-    movs r0, #CACHE_LOG2
-    str r0, [sp, #12]
-    ldr r0, =FS                     @ (fs, locks, locks size, base, total, spf, cache, log2 sectors)
-    ldr r1, =LOCKS
-    movw r2, #LOCKS_N
-    ldr r3, =BASE_SEC
-    ldr r12, =RJFS_INIT_BUF
-    blx r12
+    str r0, [r4, #VO_CACHE]
+    adr.w r0, desc_img
+    str r0, [r4, #VO_DESC]
+    ldr r0, =(SB + SB_MOUNT)
+    str r0, [r4, #VO_MOUNT]
+    movw r0, #LOCKS_N
+    str r0, [r4, #VO_LOCKSN]
+    ldr r0, =TOTAL_SEC
+    str r0, [r4, #VO_TOTAL]
+    movs r0, #0
+    str r0, [r4, #VO_ID]
+    movw r0, #LOCKS_LEN
+    str r0, [r4, #VO_LOCKSZ]
+    ldr r4, =VTAB1                  @ volume 1: the version region
+    ldr r0, =VFS
+    str r0, [r4, #VO_FS]
+    ldr r0, =VLOCKS
+    str r0, [r4, #VO_LOCKS]
+    ldr r0, =VHANDLE
+    str r0, [r4, #VO_HANDLE]
+    ldr r0, =VBASE_SEC
+    str r0, [r4, #VO_BASE]
+    movw r0, #VNF
+    str r0, [r4, #VO_NF]
+    ldr r0, =VCACHE
+    str r0, [r4, #VO_CACHE]
+    adr.w r0, vdesc_img
+    str r0, [r4, #VO_DESC]
+    ldr r0, =VMOUNT
+    str r0, [r4, #VO_MOUNT]
+    movw r0, #VLOCKS_N
+    str r0, [r4, #VO_LOCKSN]
+    ldr r0, =VTOTAL_SEC
+    str r0, [r4, #VO_TOTAL]
+    movs r0, #1
+    str r0, [r4, #VO_ID]
+    movw r0, #VLOCKS_LEN
+    str r0, [r4, #VO_LOCKSZ]
+    movs r1, #0
+    ldr r0, =VMOUNT
+    str r1, [r0]
+    movs r0, #1                     @ both fs objects (no card access), volume 1's first, then volume 0 current
+    bl vol_use
+    bl fs_init
+    movs r0, #0
+    bl vol_use
+    bl fs_init
     adr.w r0, ce_boot               @ this boot's init ran (nc_init calls it after the state block)
     ldr r1, =BOOT_MAGIC
     str r1, [r0]
+    pop {r4, pc}
+
+@ vol_use(r0 0 / 1): VCUR = that volume's table. Only a version op names 1, under IR mutex A, and puts 0 back before it
+@ lets go. Keeps nothing but r0..r3.
+vol_use:
+    ldr r1, =VTAB0
+    cbz r0, 1f
+    ldr r1, =VTAB1
+1:  ldr r0, =VCUR
+    movs r2, #VO_SIZE
+    b copy
+
+@ fs_init(): the current volume's fs over its range (rjfs_init_buffered only sets the geometry: no card access), its
+@ lock bytes and handle zeroed. ce_init runs it for both volumes; w_abort for the current one.
+fs_init:
+    push {r4, lr}
+    sub sp, #16
+    VOLW r0, VO_LOCKS
+    VOLW r1, VO_LOCKSZ
+    bl zero
+    VOLW r0, VO_HANDLE
+    movs r1, #HANDLE_LEN
+    bl zero
+    VOLW r0, VO_TOTAL
+    str r0, [sp]
+    mov.w r0, #SPF
+    str r0, [sp, #4]
+    VOLW r0, VO_CACHE
+    str r0, [sp, #8]
+    movs r0, #CACHE_LOG2
+    str r0, [sp, #12]
+    VOLW r0, VO_FS                  @ (fs, locks, locks size, base, total, spf, cache, log2 sectors)
+    VOLW r1, VO_LOCKS
+    VOLW r2, VO_LOCKSN
+    VOLW r3, VO_BASE
+    ldr r12, =RJFS_INIT_BUF
+    blx r12
     add sp, #16
     pop {r4, pc}
 
@@ -304,10 +387,11 @@ rk_v:
 @ rd_sec0(r0 f) -> r0 >= 0: the file's first sector into SECT (emmc_read_blocks)
 rd_sec0:
     push {r4, lr}
-    cmp r0, #NF
+    VOLW r12, VO_NF
+    cmp r0, r12
     bhs rs_bad
     mov.w r1, #SPF
-    ldr r2, =BASE_SEC
+    VOLW r2, VO_BASE
     mla r1, r0, r1, r2
     ldr r0, =SECT
     movs r2, #1
@@ -327,20 +411,21 @@ rdb:
     mov r5, r1
     mov r6, r2
     mov r7, r3
-    cmp r7, #NF
+    VOLW r9, VO_NF
+    cmp r7, r9
     bhs rdb_bad
     adds r0, r6, r5
     bcs rdb_bad
     cmp r0, #SLOT_BYTES
     bhi rdb_bad
     mov.w r0, #SPF
-    ldr r1, =BASE_SEC
+    VOLW r1, VO_BASE
     mla r7, r7, r0, r1              @ the slot's first sector
     ldr r9, =SECT
     mov.w r10, #1
     cmp r12, #0
     beq rdb_loop
-    ldr r9, =CACHE
+    VOLW r9, VO_CACHE
     mov.w r10, #(1 << CACHE_LOG2)
 rdb_loop:
     cmp r5, #0
@@ -397,8 +482,9 @@ rdb_bad:
 ce_mount:
     push {r4-r6, lr}
     ldr r4, =SB
-    ldr r0, [r4, #SB_MOUNT]
     ldr r5, [r4, #SB_WGATE]
+    VOLW r4, VO_MOUNT               @ the current volume's mount word (SB_MOUNT for volume 0)
+    ldr r0, [r4]
     cmp r0, #2
     beq mt_out
     cmp r0, #1
@@ -427,31 +513,31 @@ mt_valid:                           @ r1 = 1: file 0 needs the stale-record fix
     cmp r5, #1
     beq mt_rw
     movs r0, #1
-    str r0, [r4, #SB_MOUNT]
+    str r0, [r4]
     b mt_out
 mt_rw:
     cbz r1, 2f
     movs r0, #0
     bl fix
 2:  movs r0, #2
-    str r0, [r4, #SB_MOUNT]
+    str r0, [r4]
     bl fixpass
     b mt_out
 mt_none:
     movs r0, #0
-    str r0, [r4, #SB_MOUNT]
+    str r0, [r4]
 mt_out:
-    ldr r0, [r4, #SB_MOUNT]
+    ldr r0, [r4]
     pop {r4-r6, pc}
 
 @ ce_rescan(): after arming: mount again (read-write now) and fix every needs-fix file
 ce_rescan:
-    ldr r0, =SB
-    ldr r1, [r0, #SB_MOUNT]
+    VOLW r0, VO_MOUNT
+    ldr r1, [r0]
     cmp r1, #2
     bne ce_mount
     movs r1, #1
-    str r1, [r0, #SB_MOUNT]
+    str r1, [r0]
     b ce_mount
 
 @ desc_check() -> r0 1 (a valid descriptor, read raw from a good copy of file 0), 0 (a blank range: may be formatted),
@@ -496,7 +582,7 @@ dc_read:
     cmp r0, #0
     blt dc_foreign
     ldr r0, =HDR
-    adr.w r1, desc_img
+    VOLW r1, VO_DESC
     mov r2, r5
     bl cmp_bytes
     cmp r0, #0
@@ -538,7 +624,8 @@ blank_check:
     bne 2b
     cbnz r1, bc_no
     adds r4, #1
-    cmp r4, #NF
+    VOLW r12, VO_NF
+    cmp r4, r12
     blo 1b
     movs r0, #0
     pop {r4, pc}
@@ -552,7 +639,7 @@ format:
     bl w_open0
     cmp r0, #0
     blt fm_out
-    adr.w r0, desc_img
+    VOLW r0, VO_DESC
     movs r1, #DESC_LEN
     bl w_write
     cmp r0, #0
@@ -580,7 +667,8 @@ fixpass:
     mov r0, r4
     bl fix
 2:  adds r4, #1
-    cmp r4, #NF
+    VOLW r12, VO_NF
+    cmp r4, r12
     blo 1b
     pop {r4, pc}
 
@@ -685,6 +773,9 @@ fx_rec:
 @ runs again.
 ce_clear_old:
     push {r4, lr}
+    VOLW r0, VO_ID                  @ the old store lies under volume 0 only
+    cmp r0, #0
+    bne co_bad
     bl gate
     cmp r0, #0
     bne co_out
@@ -742,6 +833,8 @@ desc_img:                           @ the descriptor file 0 holds (nam_store.DES
     .word DESC_W0, DESC_W1, DESC_W2, DESC_W3, DESC_W4, DESC_W5, DESC_W6, DESC_W7
 old_desc_img:                       @ FN6c's descriptor (nam_store.OLD_DESC): CLEAR_OLD runs only on exactly this
     .word OLD_DESC_W0, OLD_DESC_W1, OLD_DESC_W2, OLD_DESC_W3, OLD_DESC_W4, OLD_DESC_W5, OLD_DESC_W6, OLD_DESC_W7
+vdesc_img:                          @ the version region's descriptor, its file 0 (nam_store.VDESC)
+    .word VDESC_W0, VDESC_W1, VDESC_W2, VDESC_W3, VDESC_W4, VDESC_W5, VDESC_W6, VDESC_W7
 
 @ ---------------------------------------------------------------------------------------------------------------------
 @ ce_commit_start(r0 f, r1 replace) -> 0 (the writer is open and the header written; C_PHASE 1) or < 0
@@ -755,7 +848,8 @@ ce_commit_start:
     bne cs_out
     cmp r4, #1
     blo cs_bad
-    cmp r4, #NF
+    VOLW r12, VO_NF
+    cmp r4, r12
     bhs cs_bad
     ldr r0, =SESS
     ldr r1, [r0, #C_PHASE]
@@ -936,7 +1030,8 @@ ce_delete:
     cbnz r0, dl_out
     cmp r4, #1
     blo dl_bad
-    cmp r4, #NF
+    VOLW r12, VO_NF
+    cmp r4, r12
     bhs dl_bad
     mov r0, r4
     movs r1, #0
@@ -1001,7 +1096,8 @@ ce_read:
     mov r7, r3
     cmp r4, #1
     blo rd_bad
-    cmp r4, #NF
+    VOLW r12, VO_NF
+    cmp r4, r12
     bhs rd_bad
     mov r0, r4
     movs r1, #1
@@ -1069,14 +1165,16 @@ ce_read_capture:
     mov r6, r2
     ldr r3, =SB
     ldr r0, [r3, #SB_MOUNT]
-    cbz r0, rc_nomount
+    cmp r0, #0
+    beq rc_nomount
     ldr r3, =SESS
     ldr r0, [r3, #C_PHASE]
     cmp r0, #1
     beq rc_busy
     cmp r4, #1
     blo rc_empty
-    cmp r4, #NF
+    VOLW r12, VO_NF
+    cmp r4, r12
     bhs rc_empty
     mov r0, r4
     movs r1, #1
@@ -1169,7 +1267,8 @@ ce_read_lite:
     beq rl_busy
     cmp r4, #1
     blo rl_empty
-    cmp r4, #NF
+    VOLW r12, VO_NF
+    cmp r4, r12
     bhs rl_empty
     mov r0, r4
     movs r1, #1
@@ -1240,7 +1339,8 @@ ce_free:
     cbnz r6, 2f
     mov r6, r4
 2:  adds r4, #1
-    cmp r4, #NF
+    VOLW r12, VO_NF
+    cmp r4, r12
     blo 1b
     mov r0, r5
     mov r1, r6
@@ -1269,7 +1369,8 @@ ce_find_cid:
     bl cmp_bytes
     cbz r0, 3f
 2:  adds r4, #1
-    cmp r4, #NF
+    VOLW r12, VO_NF
+    cmp r4, r12
     blo 1b
     movs r0, #0
     pop {r4-r6, pc}
@@ -1290,7 +1391,8 @@ ce_torn:
     cbnz r0, tn_out
     cmp r4, #1
     blo tn_bad
-    cmp r4, #NF
+    VOLW r12, VO_NF
+    cmp r4, r12
     bhs tn_bad
     ldr r0, =FLEN
     cmp r5, r0
@@ -1349,7 +1451,8 @@ ce_craft:
     cbnz r0, cr_out
     cmp r4, #1
     blo cr_bad
-    cmp r4, #NF
+    VOLW r12, VO_NF
+    cmp r4, r12
     bhs cr_bad
     cmp r5, #8
     bhi cr_bad
@@ -1441,7 +1544,8 @@ w_open:
 wo_any:
     push {r4, lr}
     mov r4, r0
-    cmp r4, #NF
+    VOLW r12, VO_NF
+    cmp r4, r12
     bhs wo_bad
     bl gate
     cbnz r0, wo_out
@@ -1457,10 +1561,10 @@ wo_any:
     sub sp, #8
     movs r0, #0
     str r0, [sp]                    @ force 0
-    ldr r0, =FS
+    VOLW r0, VO_FS
     mov r1, r4
     movs r2, #1                     @ mode 1: write
-    ldr r3, =HANDLE
+    VOLW r3, VO_HANDLE
     ldr r12, =RJFS_OPEN
     blx r12
     add sp, #8
@@ -1482,7 +1586,8 @@ w_delete:
     blo wo_bad0
     push {r4, lr}
     mov r4, r0
-    cmp r4, #NF
+    VOLW r12, VO_NF
+    cmp r4, r12
     bhs wd_bad
     bl gate
     cbnz r0, wd_out
@@ -1495,7 +1600,7 @@ w_delete:
     beq wd_refuse
     cmp r0, #ST_DAMAGED
     beq wd_refuse
-    ldr r0, =FS
+    VOLW r0, VO_FS
     mov r1, r4
     ldr r3, =RJFS_DELETE
     blx r3
@@ -1515,7 +1620,7 @@ w_write:
     mov r5, r1
     bl gate
     cbnz r0, ww_out
-    ldr r0, =HANDLE
+    VOLW r0, VO_HANDLE
     mov r1, r4
     mov r2, r5
     ldr r3, =RJFS_WRITE
@@ -1528,7 +1633,7 @@ w_close:
     push {r4, lr}
     bl gate
     cbnz r0, 1f
-    ldr r0, =HANDLE
+    VOLW r0, VO_HANDLE
     ldr r3, =RJFS_CLOSE
     blx r3
 1:  pop {r4, pc}
@@ -1540,11 +1645,11 @@ w_abort:
     push {r4, lr}
     bl gate
     cbnz r0, 1f
-    ldr r0, =HANDLE
+    VOLW r0, VO_HANDLE
     ldr r3, =RJFS_ABORT
     blx r3
     mov r4, r0
-    bl ce_init
+    bl fs_init                      @ the current volume's fs only
     mov r0, r4
 1:  pop {r4, pc}
 
@@ -1553,12 +1658,13 @@ w_abort:
 w_raw:
     push {r4, lr}
     mov r4, r0
-    cmp r4, #NF
+    VOLW r12, VO_NF
+    cmp r4, r12
     bhs wr_bad
     bl gate
     cbnz r0, wr_out
     mov.w r0, #SPF
-    ldr r1, =BASE_SEC
+    VOLW r1, VO_BASE
     mla r1, r4, r0, r1
     ldr r0, =SECT
     movs r2, #1
