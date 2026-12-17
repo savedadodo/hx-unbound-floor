@@ -289,6 +289,53 @@ assert all(a + n <= b for (a, n), (b, _) in zip(_spans, _spans[1:])), "store reg
 assert _spans[0][0] >= ST and _spans[-1][0] + _spans[-1][1] <= ST + 0x1000, "store regions leave the store's 4 KB"
 assert max(VARS.values()) + 4 <= REGION["VARS"][1] and max(SESS.values()) + 4 <= REGION["SESS"][1]
 
+# --- the version region (#76 part 3: one amp, one number; contract settled with hx-edit-unbound#81) -----------------
+# A second rJFS volume right after the store: file 0 its own descriptor ("NAMV"), then number n's version in place k
+# (1..5) at file 1 + (n - LO) * VPLACES + (k - 1). File n of the store above keeps the v0.10.0 captures; a v0.10.0
+# firmware never reads this range. Places, in the editor's order (VERSION_PLACES): 1 A2 Lite (kind 2, layer 0),
+# 2 Lite 16 (kind 2, layer 16), 3 Lite 14 (kind 2, layer 14), 4 Pedal (kind 3), 5 Full (kind 1).
+# Every version file carries the amp id (32 bits, never 0) at header bytes 0x1C..0x1F, inside the header CRC: a version
+# whose readable amp id differs from the one at that number is refused with AMP_OTHER (-69).
+# Read-only read of the whole range on one Floor, 2026-12-16: all 164,096 sectors zero.
+VBASE_SEC = END_SEC                     # 0x3C8100
+VPLACES = 5
+VNF = 1 + NCAP * VPLACES                # 641
+VEND_SEC = VBASE_SEC + VNF * SPF        # 0x3F0200
+VSTORE_FMT = 1
+VPLACE_KIND = {1: (2, 0), 2: (2, 16), 3: (2, 14), 4: (3, 0), 5: (1, 0)}     # place -> (kind, layer byte)
+H["AMP"] = 0x1C
+AMP_OTHER = -69
+VDESC = b"NAMV" + struct.pack("<HHIIIHHI", VSTORE_FMT, VPLACES, VNF, SPF, VBASE_SEC, LO, HI, 0)
+VDESC += struct.pack("<I", zlib.crc32(VDESC) & 0xFFFFFFFF)
+assert len(VDESC) == len(DESC) == 32 and VDESC[:4] != DESC[:4]
+assert VBASE_SEC == 0x3C8100 and VNF == 641 and VEND_SEC == 0x3F0200 and VEND_SEC <= 0x400000
+assert H["CID"] - H["AMP"] == 4 and H["AMP"] >= H["PCRC"] + 4 and H["AMP"] + 4 <= H["HCRC"]
+
+
+def vfile(n, place):
+    """The version region's file for number n (LO..HI) in place 1..VPLACES."""
+    assert LO <= n <= HI and 1 <= place <= VPLACES, (n, place)
+    return 1 + (n - LO) * VPLACES + (place - 1)
+
+
+def vsector(n, place):
+    """The first sector of that file."""
+    return VBASE_SEC + vfile(n, place) * SPF
+
+
+assert vfile(LO, 1) == 1 and vfile(HI, VPLACES) == VNF - 1 and vsector(HI, VPLACES) + SPF == VEND_SEC
+
+# The version volume's own SDRAM, in FN's block below the store's 4 KB (SB + SB_LEN .. ST was unused): its own rJFS fs
+# object, 2 KB cache, two lock bytes a file and handle, so the store's volume and this one never share rJFS state.
+VREGION = dict(VCACHE=(SB + 0x200, 0x800), VFS=(SB + 0xA00, 0x7C), VLOCKS=(SB + 0xA80, 0x508),
+               VHANDLE=(SB + 0xF88, 0x58))                              # to SB + 0xFE0
+VLOCKS_N = 2 * VNF
+_vspans = sorted(VREGION.values())
+assert VLOCKS_N <= VREGION["VLOCKS"][1] and VREGION["VCACHE"][1] == 512 << CACHE_LOG2
+assert VREGION["VFS"][1] == REGION["FS"][1] and VREGION["VHANDLE"][1] == REGION["HANDLE"][1]
+assert all(a + n <= b for (a, n), (b, _) in zip(_vspans, _vspans[1:])), "version regions overlap"
+assert _vspans[0][0] >= SB + SB_LEN and _vspans[-1][0] + _vspans[-1][1] <= ST, "version regions leave SB_LEN .. ST"
+
 # --- the parse record in the dispatcher's request context (ctx + 0x10 .. 0x170) ------------------
 PR_SEEN, PR_OP, PR_VALS = 0x10, 0x14, 0x20      # key k: value / pointer at PR_VALS + 8k, length (or -1: int) at +4
 PR_KEYS = 24                                    # keys 0..23 are parsed (16 and 17 for the version region: #76 part 3); 24 up: ignored
