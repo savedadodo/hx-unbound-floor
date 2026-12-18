@@ -144,8 +144,15 @@ def test_layout_and_tables():
 def test_info_blank_then_mounted():
     fl = lite_floor()
     i = info(fl)
-    assert i[39] == 2 and i[40] == 0, i              # blank: the first armed version write formats it
+    assert i[39] == 2 and i[40] == NS.VNF - 1, i     # blank: the first armed version write formats it; 40 the room then
     assert fl.writes == []
+    # blank, as #81 relies on: SUMMARY and LIST answer (empty of versions), and SUMMARY still shows file n
+    assert sup(fl, 5)[0] == "ok"
+    assert summary(fl) == {2: [{11: 5, 38: 1, 41: 0, 43: 0}], 1: 1}
+    r = fl.op({1: 1, 16: 1})
+    assert r[0] == "ok" and [(e[11], e[42]) for e in r[1][2]] == [(5, 0)], r
+    assert not any(NS.VBASE_SEC <= s < NS.VEND_SEC for s, _, _ in fl.writes)
+    assert info(fl)[39] == 2
     assert vupload(fl, 3, AMP_A) == ("ok", {11: 3, 7: zlib.crc32(vdata(K2, 0, 1))})
     i = info(fl)
     assert i[39] == 1 and i[40] == NS.VNF - 2, i
@@ -328,6 +335,7 @@ def test_header_checks():
 
 
 VMUTANTS = [  # (part, old, new, what): each must fail a test of this file
+    ("cmd", "    it eq\n    movweq r5, #(VNF - 1)", "    nop\n    nop", "INFO: no room said for a blank region"),
     ("cmd", "    VAL r2, 15\n    cmp r1, r2\n    bne d_amp", "    VAL r2, 15\n    cmp r1, r2\n    nop", "BEGIN: another amp"),
     ("cmd", "    VAL r0, 15\n    cmp r0, #0\n    beq vr_bad", "    VAL r0, 15\n    cmp r0, #0\n    nop", "BEGIN: amp id 0"),
     ("cmd", "    VAL r0, 11\n    cmp r0, #-1\n    beq vr_bad\nvb_noamp:", "    VAL r0, 11\n    cmp r0, #-1\n    nop\nvb_noamp:",

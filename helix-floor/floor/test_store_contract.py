@@ -168,6 +168,10 @@ def test_contract_sizes_and_identify():
         K.SLOT_LO, K.SLOT_HI, K.SLOT_N) and t["store"]["put_max"] <= K.PUT_MAX_LIMIT
     lite = RI.lite()                            # the release profile's form, checked (fn_release_image.lite): lite
     assert t["store"] == NS.store_table(lite)   # (the lite store's table: with kinds)
+    # the version region (#76 part 3): every store build has it; an editor with #81's section names the same key / format
+    assert t["store"][NS.STORE_VERSIONS] == NS.VERSIONS_FMT == 1
+    assert getattr(K, "STORE_VERSIONS", NS.STORE_VERSIONS) == NS.STORE_VERSIONS
+    assert getattr(K, "VERSIONS_FMT", NS.VERSIONS_FMT) == NS.VERSIONS_FMT
     if lite:                                    # the editor's marker for a store that takes Lites: the kinds it lists
         assert t["store"][K.STORE_KINDS] == list(K.KINDS), t["store"]
 

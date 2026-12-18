@@ -572,13 +572,16 @@ def entries(cmd_va, emmc_va=None, lite=False):
 # checks each variant's block in the 0x4f block list itself. 10 bytes (fixstr 5 + fixarray 3), so the lite table has
 # its own limit (unbound_info.MAX_TABLE_LITE: 256 B) and slot (stage_full.table_slot).
 STORE_KINDS = "kinds"
+STORE_VERSIONS = "versions"     # the version region's format (#76 part 3; hx-edit-unbound#81 STORE_VERSIONS / VERSIONS_FMT)
+VERSIONS_FMT = 1
 
 
 def store_table(lite=False):
     """0x4f's `store` map (hx-edit-unbound floor_firmware._store_from); the ids as hex text so unbound_info.pack takes
-    them. lite (NAM_STORE_LITE): the kinds marker (STORE_KINDS) last."""
+    them. Every store build has the version region (versions 1). lite (NAM_STORE_LITE): the kinds marker (STORE_KINDS)
+    last."""
     t = {"fmt": STORE_FMT, "n": NCAP, "lo": LO, "hi": HI, "layout": f"{LAYOUT:08x}", "vmap": f"{VMAP:08x}",
-         "put_max": PUT_MAX}
+         "put_max": PUT_MAX, STORE_VERSIONS: VERSIONS_FMT}
     if lite:
         t[STORE_KINDS] = sorted(KINDS)
     return t

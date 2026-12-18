@@ -778,7 +778,7 @@ def test_0x4f_reply_store_table():
     assert t["fmt"] == 1 and t["blocks"] == BLOCKS
     assert t["feat"] == ["mirror", "afb", "store", "store_emmc"]
     assert t["store"] == nam_store.store_table() == {"fmt": 2, "n": 128, "lo": 1, "hi": 128, "layout": "558f6eb3",
-                                                    "vmap": "8c35131c", "put_max": 960}
+                                                    "vmap": "8c35131c", "put_max": 960, "versions": 1}
     new_d, _, _, info_d = built(DEBUG)                          # the debug twin's: store_debug after them
     t_d = msgpack.unpackb(reply(new_d, info_d["info_module"] + usyms["ui_cmd"]) + MF)
     assert t_d["feat"] == ["mirror", "afb", "store", "store_emmc", "store_debug"] and \

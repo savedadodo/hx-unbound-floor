@@ -2417,6 +2417,8 @@ info_vol:
     CORE CE_CLASSIFY
     movs r4, #2
     cmp r0, #ST_EMPTY
+    it eq
+    movweq r5, #(VNF - 1)           @ blank: the room the first write gives (every file but the descriptor)
     beq 3f
 2:  bl vmount
     mov r4, r0
