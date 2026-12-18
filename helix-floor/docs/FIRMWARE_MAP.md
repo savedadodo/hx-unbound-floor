@@ -132,14 +132,14 @@ profiles take the Lite store, `NAM_STORE_LITE`, and have every NAM block, `fn1_a
 is 2,280 bytes at `0x100119a4..0x1001228c` (PRE is 916 bytes: its Lite kind also takes the NAM Pedal and NAM Lite 16 /
 14 blocks), the lock is at `0x1001228c..0x1001291c`, and the tail holds the 0x13 command module and the store core in
 their lite variants, AFB with the Lite feed, the boot stub (which also hides the engine's item: `stage_full.hide_engine`), the FN6c 0x4f table in its 256-byte slot
-(`stage_full.TABLE_SLOT_LITE`), then the lite store title module, 364 bytes; 16,748 bytes at `0x1001291c..0x10016a88`
+(`stage_full.TABLE_SLOT_LITE`), then the lite store title module, 364 bytes; 18,708 bytes at `0x1001291c..0x10017230`
 [emulator]. From the end down, two rooms are reserved in every FN mix, or three with the settings module: the IR
 filter's last 752 bytes (`0x1001eff4..0x1001f2e4`: the lite filter's size) and, below them, the editor info module's
 428 bytes (`0x1001ee48..0x1001eff4`: the largest base module beside NAM Full with its six blocks,
 `fullnam_route.info_room`; the installed FN6c variant fills it, 320 bytes of code and 108 of headroom) [emulator]. The
 Full-only fallback (`NAM_FN_FULL_ONLY=1`: the profile without the Lite store, with three models) has the seg0 block of
 2,148 bytes at `0x100119a4..0x10012208` (PRE 784 bytes), the lock at `0x10012208..0x10012898`, the NAM store's tail,
-12,388 bytes at `0x10012898..0x100158fc` (the 0x4f table's slot 200 bytes, `stage_full.TABLE_SLOT`; the store title
+14,344 bytes at `0x10012898..0x100160a0` (the 0x4f table's slot 200 bytes, `stage_full.TABLE_SLOT`; the store title
 module 240), the filter's room 728 bytes (`0x1001f00c..0x1001f2e4`) and the info module's 404 bytes at
 `0x1001ee78..0x1001f00c`, 84 of them headroom [emulator]. So NAM Full's segment 1 ends with the screen mirror, at
 `0x1008cb68` in the NAM store mix (the first table below), below Look A's header at `0x1008cd00` [emulator]. The other
@@ -150,13 +150,13 @@ is the lite store, the same in every family: `NAM_STORE_LITE`, `NAM_STORE_EMMC`,
 (`stage_store.rule`; the builder and `--mix` add the release profile, `NAM_RELEASE`), so the NAM A2 Lite, NAM Pedal and NAM Lite
 16 / 14 blocks read their captures from the Lite pool the store feeds, not from the User IR slots [code]. It uses the
 same kind of allocator (`stage_store.new_hole`) over the same hole [code]. From the start up, back to back: the 0x13
-command module (the lite variant, 6,052 bytes; `nc_feat` = `FEAT_EMMC | FEAT_HOST`) at `0x100119a4..0x10013148`, the
-store core (3,356 bytes) at `0x10013148..0x10013e64`, the feed host (`nam_afb.s` assembled without the Full's parts,
+command module (the lite variant, 7,512 bytes; `nc_feat` = `FEAT_EMMC | FEAT_HOST`) at `0x100119a4..0x100136fc`, the
+store core (3,856 bytes) at `0x100136fc..0x1001460c`, the feed host (`nam_afb.s` assembled without the Full's parts,
 3,392 bytes: the boot hook's target and a class-3 listener whose tick caps both DSPs' pools at `POOL_CAP`, runs
-`store_idle` and feeds the Lite pool from the store, AFB's job in a NAM Full build) at `0x10013e64..0x10014ba4`, the
+`store_idle` and feeds the Lite pool from the store, AFB's job in a NAM Full build) at `0x1001460c..0x1001534c`, the
 0x4f table in its 256-byte slot (`stage_store.TABLE_SLOT`: the lite table's, with the kinds marker `[1, 2, 3]`) at
-`0x10014ba4..0x10014ca4` and the lite title module (364 bytes: `ir_title`'s caves are built with no preset id and
-their two exit words name it) at `0x10014ca4..0x10014e10`: 13,420 bytes in every such mix [emulator]. From the end
+`0x1001534c..0x1001544c` and the lite title module (364 bytes: `ir_title`'s caves are built with no preset id and
+their two exit words name it) at `0x1001544c..0x100155b8`: 15,380 bytes in every such mix [emulator]. From the end
 down: the IR filter's room (752 bytes, the lite filter's size, reserved with or without the filter), the editor info
 module's room (the largest module for the mix's NAM blocks: 392 bytes for NAM A2 Lite alone, 416 with NAM Pedal and
 the Lite blocks; it holds the FN6c variant, whose `ui_more` registers 0x13 and whose `ui_tabp` names the table) and,
@@ -197,13 +197,13 @@ fallback) [emulator]. FN's modules
 are placed from the hole's start up, below it, and the allocator refuses a module that would reach it. Segment 1 ends
 with the screen mirror, and the 4 KB reserve above Look A's place stays free [emulator]. Without NAM Full,
 `stage_main.py`'s rule still holds: the cave, else behind segment 1 below Look A's header, else the reserve at
-`0x10091000`. Room left in the release: 31,792 bytes of the hole between FN's tail (it ends `0x10016a88`) and the
+`0x10091000`. Room left in the release: 29,832 bytes of the hole between FN's tail (it ends `0x10017230`) and the
 settings module, 108 bytes of headroom in the info module, 952 bytes of the seg0 cave, 408 bytes of segment 1 before
 Look A's header, and after Look A 244 bytes up to the reserve plus the reserve's 4,096; the FN6c 0x4f table, with its
-six blocks, is 211 of its 256 bytes (`unbound_info.MAX_TABLE_LITE`). The lite IR title names no preset id and is 12
+six blocks, is 221 of its 256 bytes (`unbound_info.MAX_TABLE_LITE`). The lite IR title names no preset id and is 12
 bytes shorter, so the meter's pad after it is 344 bytes and the meter keeps its place. In the Full-only fallback:
-36,332 bytes of the hole (FN's tail ends `0x100158fc`), 84 bytes of headroom in the info module, the same 952, 408,
-244 and 4,096, and the 0x4f table is 180 of its 200 bytes (`unbound_info.MAX_TABLE`).
+34,376 bytes of the hole (FN's tail ends `0x100160a0`), 84 bytes of headroom in the info module, the same 952, 408,
+244 and 4,096, and the 0x4f table is 190 of its 200 bytes (`unbound_info.MAX_TABLE`).
 
 <!-- LITE PLACEMENTS -->
 | Module | Range | Bytes |
@@ -213,13 +213,13 @@ bytes shorter, so the meter's pad after it is 344 bytes and the meter keeps its 
 | FN PRE | `0x10011ae8..0x10011e7c` | 916 |
 | FN route block | `0x10011e7c..0x1001228c` | 1,040 |
 | engine lock | `0x1001228c..0x1001291c` | 1,680 |
-| 0x13 command module | `0x1001291c..0x100140c0` | 6,052 |
-| store core | `0x100140c0..0x10014ddc` | 3,356 |
-| AFB | `0x10014ddc..0x100167f0` | 6,676 |
-| boot stub | `0x100167f0..0x1001681c` | 44 |
-| FN6c 0x4f table | `0x1001681c..0x1001691c` | 256 |
-| store title module | `0x1001691c..0x10016a88` | 364 |
-| free (tables' hole) | `0x10016a88..0x1001e6b8` | 31,792 |
+| 0x13 command module | `0x1001291c..0x10014674` | 7,512 |
+| store core | `0x10014674..0x10015584` | 3,856 |
+| AFB | `0x10015584..0x10016f98` | 6,676 |
+| boot stub | `0x10016f98..0x10016fc4` | 44 |
+| FN6c 0x4f table | `0x10016fc4..0x100170c4` | 256 |
+| store title module | `0x100170c4..0x10017230` | 364 |
+| free (tables' hole) | `0x10017230..0x1001e6b8` | 29,832 |
 | settings module | `0x1001e6b8..0x1001ee48` | 1,936 |
 | editor info module | `0x1001ee48..0x1001eff4` | 428 |
 | IR filter | `0x1001eff4..0x1001f2e4` | 752 |
@@ -250,13 +250,13 @@ The Full-only fallback:
 | FN PRE | `0x10011ae8..0x10011df8` | 784 |
 | FN route block | `0x10011df8..0x10012208` | 1,040 |
 | engine lock | `0x10012208..0x10012898` | 1,680 |
-| 0x13 command module | `0x10012898..0x10013d3c` | 5,284 |
-| store core | `0x10013d3c..0x10014960` | 3,108 |
-| AFB | `0x10014960..0x10015718` | 3,512 |
-| boot stub | `0x10015718..0x10015744` | 44 |
-| FN6c 0x4f table | `0x10015744..0x1001580c` | 200 |
-| store title module | `0x1001580c..0x100158fc` | 240 |
-| free (tables' hole) | `0x100158fc..0x1001e6e8` | 36,332 |
+| 0x13 command module | `0x10012898..0x100142f4` | 6,748 |
+| store core | `0x100142f4..0x10015104` | 3,600 |
+| AFB | `0x10015104..0x10015ebc` | 3,512 |
+| boot stub | `0x10015ebc..0x10015ee8` | 44 |
+| FN6c 0x4f table | `0x10015ee8..0x10015fb0` | 200 |
+| store title module | `0x10015fb0..0x100160a0` | 240 |
+| free (tables' hole) | `0x100160a0..0x1001e6e8` | 34,376 |
 | settings module | `0x1001e6e8..0x1001ee78` | 1,936 |
 | editor info module | `0x1001ee78..0x1001f00c` | 404 |
 | IR filter | `0x1001f00c..0x1001f2e4` | 728 |
@@ -291,24 +291,24 @@ builder mix each row measures; each is measured without the boot picture and the
 | Mix | What | Seg0 cave bytes free | Tables' hole bytes free | Bytes left before Look A's header | Look A |
 |---|---|---|---|---|---|
 | `plain` | build_floor2.py with no options (cost 3600, no mirror) | 3,576 |  | 4,460 | not asked |
-| `base` | builder: the NAM store alone, mix C (the model tables in SDRAM, the captures store in their hole) | 2,016 | 40,748 | 4,632 | not asked |
-| `P` | builder: NAM Pedal + Lite | 2,988 | 41,324 | 3,060 | not asked |
-| `M` | builder: DSP meter + Focus View | 16 | 38,908 | 1,980 | not asked |
-| `PM` | builder: pedal + meter | 952 | 39,484 | 408 | not asked |
-| `PMN` | builder: pedal + meter + real names (S, the boot picture, changes nothing here) | 952 | 39,484 | 408 | not asked |
-| `ML` | builder: meter + Look A | 16 | 38,908 | 1,980 | fits |
-| `PMNL` | builder: everything + Look A (the SPMNLC image) | 952 | 39,484 | 408 | fits |
+| `base` | builder: the NAM store alone, mix C (the model tables in SDRAM, the captures store in their hole) | 2,016 | 38,788 | 4,632 | not asked |
+| `P` | builder: NAM Pedal + Lite | 2,988 | 39,364 | 3,060 | not asked |
+| `M` | builder: DSP meter + Focus View | 16 | 36,948 | 1,980 | not asked |
+| `PM` | builder: pedal + meter | 952 | 37,524 | 408 | not asked |
+| `PMN` | builder: pedal + meter + real names (S, the boot picture, changes nothing here) | 952 | 37,524 | 408 | not asked |
+| `ML` | builder: meter + Look A | 16 | 36,948 | 1,980 | fits |
+| `PMNL` | builder: everything + Look A (the SPMNLC image) | 952 | 37,524 | 408 | fits |
 | `PMNL+tables` | builder without the store: everything + Look A (the SPMNL image: the tables' hole stays zeros) | 952 |  | 4 | fits |
-| `MLI` | builder: meter + Look A + IR/NAM filter | 16 | 38,812 | 1,980 | fits |
-| `PMNLI` | builder: everything + Look A + IR/NAM filter (the SPMNLCI image) | 952 | 39,388 | 408 | fits |
-| `PMLI` | builder: pedal + meter + Look A + IR/NAM filter, no real names | 952 | 39,388 | 408 | fits |
-| `MV` | builder: meter + live look | 16 | 38,908 | 1,688 | not asked |
-| `PMV` | builder: pedal + meter + live look | 660 | 39,484 | 408 | not asked |
-| `MLV` | builder: meter + Look A + live look | 16 | 38,908 | 1,688 | fits |
-| `PMNLV` | builder: everything + Look A + live look (the SPMNLCV image) | 660 | 39,484 | 408 | fits |
+| `MLI` | builder: meter + Look A + IR/NAM filter | 16 | 36,852 | 1,980 | fits |
+| `PMNLI` | builder: everything + Look A + IR/NAM filter (the SPMNLCI image) | 952 | 37,428 | 408 | fits |
+| `PMLI` | builder: pedal + meter + Look A + IR/NAM filter, no real names | 952 | 37,428 | 408 | fits |
+| `MV` | builder: meter + live look | 16 | 36,948 | 1,688 | not asked |
+| `PMV` | builder: pedal + meter + live look | 660 | 37,524 | 408 | not asked |
+| `MLV` | builder: meter + Look A + live look | 16 | 36,948 | 1,688 | fits |
+| `PMNLV` | builder: everything + Look A + live look (the SPMNLCV image) | 660 | 37,524 | 408 | fits |
 | `PMNLV+tables` | builder without the store: everything + Look A + live look (the SPMNLV image: the tables and the bridge port share the Entry 2 copy) | 660 |  | 0 | fits |
-| `MLIV` | builder: meter + Look A + IR/NAM filter + live look | 16 | 38,812 | 1,688 | fits |
-| `PMNLIV` | builder: every option but NAM Full, with Look A (the SPMNLCIV image) | 660 | 39,388 | 408 | fits |
+| `MLIV` | builder: meter + Look A + IR/NAM filter + live look | 16 | 36,852 | 1,688 | fits |
+| `PMNLIV` | builder: every option but NAM Full, with Look A (the SPMNLCIV image) | 660 | 37,428 | 408 | fits |
 <!-- END TABLE -->
 
 Every builder mix with the store and Look A leaves 408 bytes before Look A's header with NAM Pedal (segment 1 ends
@@ -327,33 +327,33 @@ module landed in each mix:
 | `plain` | ir-title | `0x1001f1b4..0x1001f208` | 84 |
 | `plain` | unbound-info | `0x1008ba38..0x1008bb94` | 348 |
 | `base` | guard-hook | `0x10011870..0x100119a4` | 308 |
-| `base` | store-cmd | `0x100119a4..0x10013148` | 6,052 |
-| `base` | store-core | `0x10013148..0x10013e64` | 3,356 |
-| `base` | store-host | `0x10013e64..0x10014ba4` | 3,392 |
-| `base` | store-table | `0x10014ba4..0x10014ca4` | 256 |
-| `base` | store-title | `0x10014ca4..0x10014e10` | 364 |
+| `base` | store-cmd | `0x100119a4..0x100136fc` | 7,512 |
+| `base` | store-core | `0x100136fc..0x1001460c` | 3,856 |
+| `base` | store-host | `0x1001460c..0x1001534c` | 3,392 |
+| `base` | store-table | `0x1001534c..0x1001544c` | 256 |
+| `base` | store-title | `0x1001544c..0x100155b8` | 364 |
 | `base` | unbound-info | `0x1001ed3c..0x1001eec4` | 392 |
 | `base` | ir-title | `0x1001f1b4..0x1001f1fc` | 72 |
 | `base` | screen-mirror | `0x1001f1fc..0x1001f820` | 1,572 |
 | `base` | clk-stop | `0x1008ba38..0x1008bae8` | 176 |
 | `base` | model-tables | `0x28001000..0x2800e810` | 55,312 |
 | `P` | guard-hook | `0x10011870..0x100119a4` | 308 |
-| `P` | store-cmd | `0x100119a4..0x10013148` | 6,052 |
-| `P` | store-core | `0x10013148..0x10013e64` | 3,356 |
-| `P` | store-host | `0x10013e64..0x10014ba4` | 3,392 |
-| `P` | store-table | `0x10014ba4..0x10014ca4` | 256 |
-| `P` | store-title | `0x10014ca4..0x10014e10` | 364 |
+| `P` | store-cmd | `0x100119a4..0x100136fc` | 7,512 |
+| `P` | store-core | `0x100136fc..0x1001460c` | 3,856 |
+| `P` | store-host | `0x1001460c..0x1001534c` | 3,392 |
+| `P` | store-table | `0x1001534c..0x1001544c` | 256 |
+| `P` | store-title | `0x1001544c..0x100155b8` | 364 |
 | `P` | unbound-info | `0x1001ef7c..0x1001f11c` | 416 |
 | `P` | ir-title | `0x1001f40c..0x1001f454` | 72 |
 | `P` | clk-stop | `0x1008ba38..0x1008bae8` | 176 |
 | `P` | screen-mirror | `0x1008bae8..0x1008c10c` | 1,572 |
 | `P` | model-tables | `0x28001000..0x2800ea68` | 55,912 |
 | `M` | guard-hook | `0x10011870..0x100119a4` | 308 |
-| `M` | store-cmd | `0x100119a4..0x10013148` | 6,052 |
-| `M` | store-core | `0x10013148..0x10013e64` | 3,356 |
-| `M` | store-host | `0x10013e64..0x10014ba4` | 3,392 |
-| `M` | store-table | `0x10014ba4..0x10014ca4` | 256 |
-| `M` | store-title | `0x10014ca4..0x10014e10` | 364 |
+| `M` | store-cmd | `0x100119a4..0x100136fc` | 7,512 |
+| `M` | store-core | `0x100136fc..0x1001460c` | 3,856 |
+| `M` | store-host | `0x1001460c..0x1001534c` | 3,392 |
+| `M` | store-table | `0x1001534c..0x1001544c` | 256 |
+| `M` | store-title | `0x1001544c..0x100155b8` | 364 |
 | `M` | settings | `0x1001e60c..0x1001ed3c` | 1,840 |
 | `M` | unbound-info | `0x1001ed3c..0x1001eec4` | 392 |
 | `M` | ir-title | `0x1001f1b4..0x1001f1fc` | 72 |
@@ -363,11 +363,11 @@ module landed in each mix:
 | `M` | clk-stop | `0x1008c494..0x1008c544` | 176 |
 | `M` | model-tables | `0x28001000..0x2800e810` | 55,312 |
 | `PM` | guard-hook | `0x10011870..0x100119a4` | 308 |
-| `PM` | store-cmd | `0x100119a4..0x10013148` | 6,052 |
-| `PM` | store-core | `0x10013148..0x10013e64` | 3,356 |
-| `PM` | store-host | `0x10013e64..0x10014ba4` | 3,392 |
-| `PM` | store-table | `0x10014ba4..0x10014ca4` | 256 |
-| `PM` | store-title | `0x10014ca4..0x10014e10` | 364 |
+| `PM` | store-cmd | `0x100119a4..0x100136fc` | 7,512 |
+| `PM` | store-core | `0x100136fc..0x1001460c` | 3,856 |
+| `PM` | store-host | `0x1001460c..0x1001534c` | 3,392 |
+| `PM` | store-table | `0x1001534c..0x1001544c` | 256 |
+| `PM` | store-title | `0x1001544c..0x100155b8` | 364 |
 | `PM` | settings | `0x1001e84c..0x1001ef7c` | 1,840 |
 | `PM` | unbound-info | `0x1001ef7c..0x1001f11c` | 416 |
 | `PM` | ir-title | `0x1001f40c..0x1001f454` | 72 |
@@ -377,11 +377,11 @@ module landed in each mix:
 | `PM` | screen-mirror | `0x1008c544..0x1008cb68` | 1,572 |
 | `PM` | model-tables | `0x28001000..0x2800ea68` | 55,912 |
 | `PMN` | guard-hook | `0x10011870..0x100119a4` | 308 |
-| `PMN` | store-cmd | `0x100119a4..0x10013148` | 6,052 |
-| `PMN` | store-core | `0x10013148..0x10013e64` | 3,356 |
-| `PMN` | store-host | `0x10013e64..0x10014ba4` | 3,392 |
-| `PMN` | store-table | `0x10014ba4..0x10014ca4` | 256 |
-| `PMN` | store-title | `0x10014ca4..0x10014e10` | 364 |
+| `PMN` | store-cmd | `0x100119a4..0x100136fc` | 7,512 |
+| `PMN` | store-core | `0x100136fc..0x1001460c` | 3,856 |
+| `PMN` | store-host | `0x1001460c..0x1001534c` | 3,392 |
+| `PMN` | store-table | `0x1001534c..0x1001544c` | 256 |
+| `PMN` | store-title | `0x1001544c..0x100155b8` | 364 |
 | `PMN` | settings | `0x1001e84c..0x1001ef7c` | 1,840 |
 | `PMN` | unbound-info | `0x1001ef7c..0x1001f11c` | 416 |
 | `PMN` | ir-title | `0x1001f40c..0x1001f454` | 72 |
@@ -391,11 +391,11 @@ module landed in each mix:
 | `PMN` | screen-mirror | `0x1008c544..0x1008cb68` | 1,572 |
 | `PMN` | model-tables | `0x28001000..0x2800ea68` | 55,912 |
 | `ML` | guard-hook | `0x10011870..0x100119a4` | 308 |
-| `ML` | store-cmd | `0x100119a4..0x10013148` | 6,052 |
-| `ML` | store-core | `0x10013148..0x10013e64` | 3,356 |
-| `ML` | store-host | `0x10013e64..0x10014ba4` | 3,392 |
-| `ML` | store-table | `0x10014ba4..0x10014ca4` | 256 |
-| `ML` | store-title | `0x10014ca4..0x10014e10` | 364 |
+| `ML` | store-cmd | `0x100119a4..0x100136fc` | 7,512 |
+| `ML` | store-core | `0x100136fc..0x1001460c` | 3,856 |
+| `ML` | store-host | `0x1001460c..0x1001534c` | 3,392 |
+| `ML` | store-table | `0x1001534c..0x1001544c` | 256 |
+| `ML` | store-title | `0x1001544c..0x100155b8` | 364 |
 | `ML` | settings | `0x1001e60c..0x1001ed3c` | 1,840 |
 | `ML` | unbound-info | `0x1001ed3c..0x1001eec4` | 392 |
 | `ML` | ir-title | `0x1001f1b4..0x1001f1fc` | 72 |
@@ -405,11 +405,11 @@ module landed in each mix:
 | `ML` | clk-stop | `0x1008c494..0x1008c544` | 176 |
 | `ML` | model-tables | `0x28001000..0x2800e810` | 55,312 |
 | `PMNL` | guard-hook | `0x10011870..0x100119a4` | 308 |
-| `PMNL` | store-cmd | `0x100119a4..0x10013148` | 6,052 |
-| `PMNL` | store-core | `0x10013148..0x10013e64` | 3,356 |
-| `PMNL` | store-host | `0x10013e64..0x10014ba4` | 3,392 |
-| `PMNL` | store-table | `0x10014ba4..0x10014ca4` | 256 |
-| `PMNL` | store-title | `0x10014ca4..0x10014e10` | 364 |
+| `PMNL` | store-cmd | `0x100119a4..0x100136fc` | 7,512 |
+| `PMNL` | store-core | `0x100136fc..0x1001460c` | 3,856 |
+| `PMNL` | store-host | `0x1001460c..0x1001534c` | 3,392 |
+| `PMNL` | store-table | `0x1001534c..0x1001544c` | 256 |
+| `PMNL` | store-title | `0x1001544c..0x100155b8` | 364 |
 | `PMNL` | settings | `0x1001e84c..0x1001ef7c` | 1,840 |
 | `PMNL` | unbound-info | `0x1001ef7c..0x1001f11c` | 416 |
 | `PMNL` | ir-title | `0x1001f40c..0x1001f454` | 72 |
@@ -429,11 +429,11 @@ module landed in each mix:
 | `PMNL+tables` | settings | `0x10091000..0x10091730` | 1,840 |
 | `PMNL+tables` | model-tables | `0x28001000..0x2800ea68` | 55,912 |
 | `MLI` | guard-hook | `0x10011870..0x100119a4` | 308 |
-| `MLI` | store-cmd | `0x100119a4..0x10013148` | 6,052 |
-| `MLI` | store-core | `0x10013148..0x10013e64` | 3,356 |
-| `MLI` | store-host | `0x10013e64..0x10014ba4` | 3,392 |
-| `MLI` | store-table | `0x10014ba4..0x10014ca4` | 256 |
-| `MLI` | store-title | `0x10014ca4..0x10014e10` | 364 |
+| `MLI` | store-cmd | `0x100119a4..0x100136fc` | 7,512 |
+| `MLI` | store-core | `0x100136fc..0x1001460c` | 3,856 |
+| `MLI` | store-host | `0x1001460c..0x1001534c` | 3,392 |
+| `MLI` | store-table | `0x1001534c..0x1001544c` | 256 |
+| `MLI` | store-title | `0x1001544c..0x100155b8` | 364 |
 | `MLI` | settings | `0x1001e5ac..0x1001ed3c` | 1,936 |
 | `MLI` | unbound-info | `0x1001ed3c..0x1001eec4` | 392 |
 | `MLI` | ir-filter | `0x1001eec4..0x1001f1b4` | 752 |
@@ -444,11 +444,11 @@ module landed in each mix:
 | `MLI` | clk-stop | `0x1008c494..0x1008c544` | 176 |
 | `MLI` | model-tables | `0x28001000..0x2800e810` | 55,312 |
 | `PMNLI` | guard-hook | `0x10011870..0x100119a4` | 308 |
-| `PMNLI` | store-cmd | `0x100119a4..0x10013148` | 6,052 |
-| `PMNLI` | store-core | `0x10013148..0x10013e64` | 3,356 |
-| `PMNLI` | store-host | `0x10013e64..0x10014ba4` | 3,392 |
-| `PMNLI` | store-table | `0x10014ba4..0x10014ca4` | 256 |
-| `PMNLI` | store-title | `0x10014ca4..0x10014e10` | 364 |
+| `PMNLI` | store-cmd | `0x100119a4..0x100136fc` | 7,512 |
+| `PMNLI` | store-core | `0x100136fc..0x1001460c` | 3,856 |
+| `PMNLI` | store-host | `0x1001460c..0x1001534c` | 3,392 |
+| `PMNLI` | store-table | `0x1001534c..0x1001544c` | 256 |
+| `PMNLI` | store-title | `0x1001544c..0x100155b8` | 364 |
 | `PMNLI` | settings | `0x1001e7ec..0x1001ef7c` | 1,936 |
 | `PMNLI` | unbound-info | `0x1001ef7c..0x1001f11c` | 416 |
 | `PMNLI` | ir-filter | `0x1001f11c..0x1001f40c` | 752 |
@@ -459,11 +459,11 @@ module landed in each mix:
 | `PMNLI` | screen-mirror | `0x1008c544..0x1008cb68` | 1,572 |
 | `PMNLI` | model-tables | `0x28001000..0x2800ea68` | 55,912 |
 | `PMLI` | guard-hook | `0x10011870..0x100119a4` | 308 |
-| `PMLI` | store-cmd | `0x100119a4..0x10013148` | 6,052 |
-| `PMLI` | store-core | `0x10013148..0x10013e64` | 3,356 |
-| `PMLI` | store-host | `0x10013e64..0x10014ba4` | 3,392 |
-| `PMLI` | store-table | `0x10014ba4..0x10014ca4` | 256 |
-| `PMLI` | store-title | `0x10014ca4..0x10014e10` | 364 |
+| `PMLI` | store-cmd | `0x100119a4..0x100136fc` | 7,512 |
+| `PMLI` | store-core | `0x100136fc..0x1001460c` | 3,856 |
+| `PMLI` | store-host | `0x1001460c..0x1001534c` | 3,392 |
+| `PMLI` | store-table | `0x1001534c..0x1001544c` | 256 |
+| `PMLI` | store-title | `0x1001544c..0x100155b8` | 364 |
 | `PMLI` | settings | `0x1001e7ec..0x1001ef7c` | 1,936 |
 | `PMLI` | unbound-info | `0x1001ef7c..0x1001f11c` | 416 |
 | `PMLI` | ir-filter | `0x1001f11c..0x1001f40c` | 752 |
@@ -474,11 +474,11 @@ module landed in each mix:
 | `PMLI` | screen-mirror | `0x1008c544..0x1008cb68` | 1,572 |
 | `PMLI` | model-tables | `0x28001000..0x2800ea68` | 55,912 |
 | `MV` | guard-hook | `0x10011870..0x100119a4` | 308 |
-| `MV` | store-cmd | `0x100119a4..0x10013148` | 6,052 |
-| `MV` | store-core | `0x10013148..0x10013e64` | 3,356 |
-| `MV` | store-host | `0x10013e64..0x10014ba4` | 3,392 |
-| `MV` | store-table | `0x10014ba4..0x10014ca4` | 256 |
-| `MV` | store-title | `0x10014ca4..0x10014e10` | 364 |
+| `MV` | store-cmd | `0x100119a4..0x100136fc` | 7,512 |
+| `MV` | store-core | `0x100136fc..0x1001460c` | 3,856 |
+| `MV` | store-host | `0x1001460c..0x1001534c` | 3,392 |
+| `MV` | store-table | `0x1001534c..0x1001544c` | 256 |
+| `MV` | store-title | `0x1001544c..0x100155b8` | 364 |
 | `MV` | settings | `0x1001e60c..0x1001ed3c` | 1,840 |
 | `MV` | unbound-info | `0x1001ed3c..0x1001eec4` | 392 |
 | `MV` | ir-title | `0x1001f1b4..0x1001f1fc` | 72 |
@@ -489,11 +489,11 @@ module landed in each mix:
 | `MV` | block-look | `0x1008c544..0x1008c668` | 292 |
 | `MV` | model-tables | `0x28001000..0x2800e810` | 55,312 |
 | `PMV` | guard-hook | `0x10011870..0x100119a4` | 308 |
-| `PMV` | store-cmd | `0x100119a4..0x10013148` | 6,052 |
-| `PMV` | store-core | `0x10013148..0x10013e64` | 3,356 |
-| `PMV` | store-host | `0x10013e64..0x10014ba4` | 3,392 |
-| `PMV` | store-table | `0x10014ba4..0x10014ca4` | 256 |
-| `PMV` | store-title | `0x10014ca4..0x10014e10` | 364 |
+| `PMV` | store-cmd | `0x100119a4..0x100136fc` | 7,512 |
+| `PMV` | store-core | `0x100136fc..0x1001460c` | 3,856 |
+| `PMV` | store-host | `0x1001460c..0x1001534c` | 3,392 |
+| `PMV` | store-table | `0x1001534c..0x1001544c` | 256 |
+| `PMV` | store-title | `0x1001544c..0x100155b8` | 364 |
 | `PMV` | settings | `0x1001e84c..0x1001ef7c` | 1,840 |
 | `PMV` | unbound-info | `0x1001ef7c..0x1001f11c` | 416 |
 | `PMV` | ir-title | `0x1001f40c..0x1001f454` | 72 |
@@ -504,11 +504,11 @@ module landed in each mix:
 | `PMV` | screen-mirror | `0x1008c544..0x1008cb68` | 1,572 |
 | `PMV` | model-tables | `0x28001000..0x2800ea68` | 55,912 |
 | `MLV` | guard-hook | `0x10011870..0x100119a4` | 308 |
-| `MLV` | store-cmd | `0x100119a4..0x10013148` | 6,052 |
-| `MLV` | store-core | `0x10013148..0x10013e64` | 3,356 |
-| `MLV` | store-host | `0x10013e64..0x10014ba4` | 3,392 |
-| `MLV` | store-table | `0x10014ba4..0x10014ca4` | 256 |
-| `MLV` | store-title | `0x10014ca4..0x10014e10` | 364 |
+| `MLV` | store-cmd | `0x100119a4..0x100136fc` | 7,512 |
+| `MLV` | store-core | `0x100136fc..0x1001460c` | 3,856 |
+| `MLV` | store-host | `0x1001460c..0x1001534c` | 3,392 |
+| `MLV` | store-table | `0x1001534c..0x1001544c` | 256 |
+| `MLV` | store-title | `0x1001544c..0x100155b8` | 364 |
 | `MLV` | settings | `0x1001e60c..0x1001ed3c` | 1,840 |
 | `MLV` | unbound-info | `0x1001ed3c..0x1001eec4` | 392 |
 | `MLV` | ir-title | `0x1001f1b4..0x1001f1fc` | 72 |
@@ -519,11 +519,11 @@ module landed in each mix:
 | `MLV` | block-look | `0x1008c544..0x1008c668` | 292 |
 | `MLV` | model-tables | `0x28001000..0x2800e810` | 55,312 |
 | `PMNLV` | guard-hook | `0x10011870..0x100119a4` | 308 |
-| `PMNLV` | store-cmd | `0x100119a4..0x10013148` | 6,052 |
-| `PMNLV` | store-core | `0x10013148..0x10013e64` | 3,356 |
-| `PMNLV` | store-host | `0x10013e64..0x10014ba4` | 3,392 |
-| `PMNLV` | store-table | `0x10014ba4..0x10014ca4` | 256 |
-| `PMNLV` | store-title | `0x10014ca4..0x10014e10` | 364 |
+| `PMNLV` | store-cmd | `0x100119a4..0x100136fc` | 7,512 |
+| `PMNLV` | store-core | `0x100136fc..0x1001460c` | 3,856 |
+| `PMNLV` | store-host | `0x1001460c..0x1001534c` | 3,392 |
+| `PMNLV` | store-table | `0x1001534c..0x1001544c` | 256 |
+| `PMNLV` | store-title | `0x1001544c..0x100155b8` | 364 |
 | `PMNLV` | settings | `0x1001e84c..0x1001ef7c` | 1,840 |
 | `PMNLV` | unbound-info | `0x1001ef7c..0x1001f11c` | 416 |
 | `PMNLV` | ir-title | `0x1001f40c..0x1001f454` | 72 |
@@ -545,11 +545,11 @@ module landed in each mix:
 | `PMNLV+tables` | settings | `0x10091000..0x10091730` | 1,840 |
 | `PMNLV+tables` | model-tables | `0x28001000..0x2800ea68` | 55,912 |
 | `MLIV` | guard-hook | `0x10011870..0x100119a4` | 308 |
-| `MLIV` | store-cmd | `0x100119a4..0x10013148` | 6,052 |
-| `MLIV` | store-core | `0x10013148..0x10013e64` | 3,356 |
-| `MLIV` | store-host | `0x10013e64..0x10014ba4` | 3,392 |
-| `MLIV` | store-table | `0x10014ba4..0x10014ca4` | 256 |
-| `MLIV` | store-title | `0x10014ca4..0x10014e10` | 364 |
+| `MLIV` | store-cmd | `0x100119a4..0x100136fc` | 7,512 |
+| `MLIV` | store-core | `0x100136fc..0x1001460c` | 3,856 |
+| `MLIV` | store-host | `0x1001460c..0x1001534c` | 3,392 |
+| `MLIV` | store-table | `0x1001534c..0x1001544c` | 256 |
+| `MLIV` | store-title | `0x1001544c..0x100155b8` | 364 |
 | `MLIV` | settings | `0x1001e5ac..0x1001ed3c` | 1,936 |
 | `MLIV` | unbound-info | `0x1001ed3c..0x1001eec4` | 392 |
 | `MLIV` | ir-filter | `0x1001eec4..0x1001f1b4` | 752 |
@@ -561,11 +561,11 @@ module landed in each mix:
 | `MLIV` | block-look | `0x1008c544..0x1008c668` | 292 |
 | `MLIV` | model-tables | `0x28001000..0x2800e810` | 55,312 |
 | `PMNLIV` | guard-hook | `0x10011870..0x100119a4` | 308 |
-| `PMNLIV` | store-cmd | `0x100119a4..0x10013148` | 6,052 |
-| `PMNLIV` | store-core | `0x10013148..0x10013e64` | 3,356 |
-| `PMNLIV` | store-host | `0x10013e64..0x10014ba4` | 3,392 |
-| `PMNLIV` | store-table | `0x10014ba4..0x10014ca4` | 256 |
-| `PMNLIV` | store-title | `0x10014ca4..0x10014e10` | 364 |
+| `PMNLIV` | store-cmd | `0x100119a4..0x100136fc` | 7,512 |
+| `PMNLIV` | store-core | `0x100136fc..0x1001460c` | 3,856 |
+| `PMNLIV` | store-host | `0x1001460c..0x1001534c` | 3,392 |
+| `PMNLIV` | store-table | `0x1001534c..0x1001544c` | 256 |
+| `PMNLIV` | store-title | `0x1001544c..0x100155b8` | 364 |
 | `PMNLIV` | settings | `0x1001e7ec..0x1001ef7c` | 1,936 |
 | `PMNLIV` | unbound-info | `0x1001ef7c..0x1001f11c` | 416 |
 | `PMNLIV` | ir-filter | `0x1001f11c..0x1001f40c` | 752 |
@@ -2726,42 +2726,42 @@ mark [code] (the Floor builds table below).
 | SMNL | `8158034bf81dd166dc082289494f5790` | no |
 | PMNL | `14911042f1e1b2488edad3a8185ee147` | no |
 | SPMNL | `dae865ef9477f4697af316a5ac172262` | no |
-| C | `c9a69a985b3dc4fd8291ed899443c0ca` | no |
-| SC | `9a1f6c78dfcf18683bdf13807da1cddc` | no |
-| PC | `1bb92394ee0221df11facf658a0d5686` | no |
-| MC | `7f9ebc90791aebac23544058c98303a0` | no |
-| SPC | `7420d5a4fc8777a982fa743e0926b776` | no |
-| SMC | `c7352c34b1c2a176a6a7ce79857016d8` | no |
-| PMC | `82db8c75165540a872e89eb1cd503baf` | no |
-| SPMC | `df2c12eb103ca0ad8871ed53330f160b` | no |
-| NC | `b6f0886d6423abbd6a005f3d20ad6ab2` | no |
-| SNC | `4c607d982269c3bbfcf12c86fc1c5359` | no |
-| PNC | `c2c295ac28744546c23a8f79f2c49e7a` | no |
-| MNC | `964592ea9c1f890e5e509541f608b77f` | no |
-| SPNC | `94f8646a346ca863b94dffd2b08ebec4` | no |
-| SMNC | `8c46a9a8e7fff642b5d7f6f41e34ada3` | no |
-| PMNC | `76e0e391668d6230757c243f85e60666` | no |
-| SPMNC | `d3c03558ace4d2135da28868b93ef3f8` | no |
-| MLC | `8ddb8f80d93beb104b4c527caceeabad` | no |
-| SMLC | `4ec8924b9991aa7212e74742d5371591` | no |
-| PMLC | `6156febaa593d56b58d1e5ca3a3e2cd2` | no |
-| SPMLC | `943d427fb48f47ac99c436e86d77e9ee` | no |
-| MNLC | `79d37bb4a477165d0a0acb2f8c7a5b84` | no |
-| SMNLC | `57d1520e25f2590b7f1599b62f79fd32` | no |
-| PMNLC | `13d6bce3d2ba47f5ecfe2cab54856ac3` | no |
-| SPMNLC | `049da8660564755702c36f3a8b5ddbd1` | no |
-| F | `fed974db94e981212c014ae87f81b986` | no |
-| SF | `7fa4c7d4ccdbe892ed53a6dd55b53fc3` | no |
-| MF | `17e4d50fa78cc053f730bf0c4d7cb608` | no |
-| SMF | `36f645d4a5937bb99dba64c03c866332` | no |
-| NF | `824c47840599fb5d80bd8ac9f087b468` | no |
-| SNF | `82e610d267ed1dad6d6d8b1e659b72a4` | no |
-| MNF | `3760568a9f07b341f4e29f9c9cc40a3b` | no |
-| SMNF | `1bc4ed9b90d57ed901b36d1c0d6cee6c` | no |
-| MLF | `2202c03084b87adf4cae6bbdc725b4a2` | no |
-| SMLF | `f017cc11fa141455032336593f56e019` | no |
-| MNLF | `af8ea1e77b98a8e238a4a556a85b110a` | no |
-| SMNLF | `d6ef4364b86b8e6ec0b3928881871b51` | no |
+| C | `eec5befce3eb0c29e4775797644cabaa` | no |
+| SC | `90b75e938867c8a272a691e8b6f7dd45` | no |
+| PC | `a6b2f97913f8facf3c05a22c17450491` | no |
+| MC | `99123bef1c076e05667fc4feebb859da` | no |
+| SPC | `75c84c1ab74b5858e30961cd38aa0f90` | no |
+| SMC | `28d448238798665235c4d72d656ecd7d` | no |
+| PMC | `4f16b2c44c24aef22cdbcee51b77c84e` | no |
+| SPMC | `99997bf61afb1287956e34fa410784be` | no |
+| NC | `2743cfda628366efdb3ed3712d0af15c` | no |
+| SNC | `06a1ee755323f1015fafce9e0cac385a` | no |
+| PNC | `aa3df6743e446b0e6635d68592c9593a` | no |
+| MNC | `262f8ad2f2f3bf917d53f005c64cbaee` | no |
+| SPNC | `419c385fa2571cd59be8f02955350cc9` | no |
+| SMNC | `56aa9d634640e33d95a78faeae1feab6` | no |
+| PMNC | `56287cbc6a9b28e9e99d4df4ce86c320` | no |
+| SPMNC | `2791891e85cee01bc2b51ed923314f60` | no |
+| MLC | `2a4649be441462b4d178c6c79e66b639` | no |
+| SMLC | `c4c39229fb1bc4ec74f9655e3c90d605` | no |
+| PMLC | `8ba1724a6095ae17c7e3aa60f774b1e3` | no |
+| SPMLC | `e8ab806d0686e58ee3c462ea080e6c53` | no |
+| MNLC | `60a7dac4ca182d9433d3ed7447484df7` | no |
+| SMNLC | `24e8c26709c331cf85988db669d6b3a6` | no |
+| PMNLC | `e0143cba8428853086f506e720945bb1` | no |
+| SPMNLC | `d11cc06103fcd0e4a7e9921d029ef17c` | no |
+| F | `3393ce1faf0afb96685baa0ec4d95680` | no |
+| SF | `4e449d32a9ee12a045505cf5a1ef8330` | no |
+| MF | `d8db126ea74a2dfac5a5580f7d3521e7` | no |
+| SMF | `eb983f3d97aec7d34dfaf9079f3b8375` | no |
+| NF | `a9236fd428cb1b034a31c8f66792b1a5` | no |
+| SNF | `d954e39263565e61776d2c758c0cd1f6` | no |
+| MNF | `e4419fbd285cd4ecbfc7f035c74bb5b8` | no |
+| SMNF | `b94268232f8c5c2e1579c6dc01b1d18d` | no |
+| MLF | `052c1bd3f3464e932faa9e4cd60ea364` | no |
+| SMLF | `dbf66449d02a63b6d087ebe4a98729b3` | no |
+| MNLF | `2910dcf880d722f220b440e45b40173c` | no |
+| SMNLF | `2e35d63c87d4012abe65ca5da69f835d` | no |
 | I | `2cd3086522bc5e88fe7740544d6d820e` | no |
 | SI | `24413155ecfe9ed2109559151f7e900a` | no |
 | PI | `9403e65621bbe605c10ee49d5c5c9b47` | no |
@@ -2784,42 +2784,42 @@ mark [code] (the Floor builds table below).
 | SPMLI | `4ee1807defb554091d7ebf0e447a5781` | yes |
 | MNLI | `2be8813f3f661b2bcf37914eecba2ac9` | no |
 | SMNLI | `113350738b2790dbb9438653f259ac56` | no |
-| CI | `6bea8c743c1f9a791bbaedbfa3897ce6` | no |
-| SCI | `cbcf5d2b3ac96604f4f9c5a47c207305` | no |
-| PCI | `d2e462c336c027e2282df756eab10836` | no |
-| MCI | `3ac79b84e75bc812877b7da6303d5c59` | no |
-| SPCI | `6136c3efa06e46a0e772c49c9c9c811e` | no |
-| SMCI | `5ba45ab8e5fc9ad24d4385be3a53e40f` | no |
-| PMCI | `39638e0e51f5c187e10c5a95c51eb811` | no |
-| SPMCI | `b2a5ae1c023d6fff34651cfaf0fb4437` | no |
-| NCI | `9fd2d0c6a308cbc58badc4e95435aa2e` | no |
-| SNCI | `f30b3212614421d02b80dfed61642ad6` | no |
-| PNCI | `b8c0af3fcb0304d2407bfbb630fa7c5d` | no |
-| MNCI | `0f35129a0e2dac43e5a453f1d66bd507` | no |
-| SPNCI | `799b32a918b34682de85a3f025e6865a` | no |
-| SMNCI | `2d47c627ffef267f9783795832425735` | no |
-| PMNCI | `d4432ebfd13318ac38ee197c91160346` | no |
-| SPMNCI | `ffae17a54e02273d8a7d9b1004daf5e9` | no |
-| MLCI | `64bc077ece76bc224202dc18bca7b43e` | no |
-| SMLCI | `381af6c27e846fe62e2e2290bccc6624` | no |
-| PMLCI | `57eababa012dd601d52eb3d188b30e26` | no |
-| SPMLCI | `5848695ddbf4df53d71757713ce905c8` | no |
-| MNLCI | `77e956336a540a07bc0aceec16b5d376` | no |
-| SMNLCI | `d37a4f74257de9d4ec44f3da9a145ceb` | no |
-| PMNLCI | `67b0cf53d13108fab294861da8efb5ae` | no |
-| SPMNLCI | `ec1176195d4f31730d247f7360d7f2ec` | no |
-| FI | `6ff92f68270cf58b466b7f41c6f7f651` | no |
-| SFI | `79e217c2a2291b5c6923a28715fce03e` | no |
-| MFI | `5da078c4d00976a42f6c394be30dfef4` | no |
-| SMFI | `104f7bcfa3d31feb86bf8e8a1e687adb` | no |
-| NFI | `30fc4e9906c726bf45239ce13fa085d8` | no |
-| SNFI | `bae71caa7471c150d263fdb7226b46dc` | no |
-| MNFI | `4a4df1029a14806e51a97ef3292f024d` | no |
-| SMNFI | `cf173bb80b32841b8ce1f921cc5f96ba` | no |
-| MLFI | `8b56b1a5711c8508f08cb0ce773b4075` | no |
-| SMLFI | `f7d3a0e0956d6bb261d7e7236dc8bce8` | no |
-| MNLFI | `ffb329061fc4f783b1504ce41b6b471d` | yes |
-| SMNLFI | `04bf6d61c4432b91829b734e10c129ff` | no |
+| CI | `e7fc1f71b86eccfaf301c01d5cab2dcb` | no |
+| SCI | `1bc32da51a65bc7190d77d35228b0b80` | no |
+| PCI | `728e1bb5304714a098afd3d070783b38` | no |
+| MCI | `aa36b1bfcfb124d3f87567e703dfc342` | no |
+| SPCI | `8b8b47e7fac37fef08be336a04624b6f` | no |
+| SMCI | `18a10f00eea37530942507a561e22f23` | no |
+| PMCI | `460974949f1014ac90c13eb02502d643` | no |
+| SPMCI | `ad0967fdc39d913fe601548b296194f0` | no |
+| NCI | `4a295846c64e622363b08b18b64ad5ca` | no |
+| SNCI | `cee490738bf50e847b9c9b482366397c` | no |
+| PNCI | `14795320c53169f5c263e50d2f6c51e9` | no |
+| MNCI | `2959fc784bc5686902189b1da751acef` | no |
+| SPNCI | `156e4c65762ae610117f45ddd7d68c0f` | no |
+| SMNCI | `a76cb15bd874b57dae097af496f68ebf` | no |
+| PMNCI | `0ad138c9caac7bfcd4d21cf246e02995` | no |
+| SPMNCI | `6bcead830c358e2a9ff89e9aea38df7b` | no |
+| MLCI | `e9cfdcc4586b64f6c371bb3ddeea8aa1` | no |
+| SMLCI | `bad609e64174b8d9048af3535645afc6` | no |
+| PMLCI | `66fd189ccc778d5a156a3fd73265ae73` | no |
+| SPMLCI | `009d6b199d36785630bdb97ad95f602a` | no |
+| MNLCI | `f83892d79330f94c5c7f08f52f4a53fa` | no |
+| SMNLCI | `0bdeb0536bcd73154f4326731689edec` | no |
+| PMNLCI | `01532f36d916c963c0ac2b032951f316` | no |
+| SPMNLCI | `af75f0a05ea588d2d46c8b6a468e13bb` | no |
+| FI | `94c24cd28996ef4c90944e0caa0e9313` | no |
+| SFI | `93ff2a65ebc7bed7324522a4f35251a1` | no |
+| MFI | `14528e2bc62272b09daff9f2524e008e` | no |
+| SMFI | `f7cb83aa779fa191d5929fb7608740db` | no |
+| NFI | `5e8ccf93fb44383afc1dedc92fc01327` | no |
+| SNFI | `89428d1c8ccfd518e8e021e787c15f6e` | no |
+| MNFI | `c1b71155c29b70257def6c458bd0f5c0` | no |
+| SMNFI | `7864c9daf250beabee2b123e3d501477` | no |
+| MLFI | `4a115aad47084e57a5e60f5c4fc6977d` | no |
+| SMLFI | `5d2d0b7c04754df51c5b16e820128d4c` | no |
+| MNLFI | `5d6631471dcc83bcf3c36a545d614df1` | no |
+| SMNLFI | `ed33ef94e9d1fa65d1cae97d92924425` | no |
 | MV | `637275b6eae06557a0a92351d3edda11` | no |
 | SMV | `b41d6b91b70ef130a6f39e095b87df21` | no |
 | PMV | `8312a32e3f58d0b5d0f5c18de3dcab79` | no |
@@ -2836,30 +2836,30 @@ mark [code] (the Floor builds table below).
 | SMNLV | `51ef7f172c62a765e11d1e8ef40bb48c` | no |
 | PMNLV | `218c8f767f463afde51f11bf937b6aec` | no |
 | SPMNLV | `56e51ae0705a2cc5ebb4b6e0b572710c` | no |
-| MCV | `cc7acafefd133d7053e72939c331558f` | no |
-| SMCV | `334581da7b260a89e2172dc18fcd95c2` | no |
-| PMCV | `348d42d1a43d4192f7cd73ad4f1e0034` | no |
-| SPMCV | `c7a6c30c0c3af5e5de36aa355c9cc247` | no |
-| MNCV | `127e10309f2827da9c02bc28af01551c` | no |
-| SMNCV | `e79cc2b737f4dc42b9999af828a17462` | no |
-| PMNCV | `f69df0abc1080d016acbceca0b201e4d` | no |
-| SPMNCV | `0a501dd1fe6d8880b63d2b6f8cb0b495` | no |
-| MLCV | `9dd9df920ea3c833f40e9efc61a06f28` | no |
-| SMLCV | `823f65800497daf67e0b2cb3f3e2dbc3` | no |
-| PMLCV | `ce50805c435bbb944329a3e3b9328da3` | no |
-| SPMLCV | `4d3cbeace401b1917df4cd7f11390738` | no |
-| MNLCV | `42f29ade672b998c1961ed6798ef8c7b` | no |
-| SMNLCV | `ee3283b644acfb03620b774b527369cc` | no |
-| PMNLCV | `40604c32ce689763baad89adf7388427` | no |
-| SPMNLCV | `811bbcaf3bdc320d62f2515ca1a9ed29` | no |
-| MFV | `439740ea192d8123f3111beff6167daa` | no |
-| SMFV | `0b348ebed66ff9af4642f3cd4183e950` | no |
-| MNFV | `afbc60e3ce2ba66853927535a49cc1d6` | no |
-| SMNFV | `47fec8809df52b3a568c978768f0b835` | no |
-| MLFV | `ca7bf06e61e2a3eb94b9be5a7306294a` | no |
-| SMLFV | `36d2f0ba5a502d98d3c4a4d5484ce3b3` | no |
-| MNLFV | `2d376e5502885edb57ec70a057008a3c` | no |
-| SMNLFV | `2967ebf7b95bef26a76dcb7c2ed20f14` | no |
+| MCV | `f6f800146d2486b8fe29101f5336afb8` | no |
+| SMCV | `0c98106ba5e1b2677559a9f39f490519` | no |
+| PMCV | `e05b975467b47003be001bd8acb18de4` | no |
+| SPMCV | `549df3ecfae07e0811d409850103dc7a` | no |
+| MNCV | `8e477057688501a2d0b4e00d613954ac` | no |
+| SMNCV | `6c203c41d622519bc2eeda8ec07859b8` | no |
+| PMNCV | `c1e935d949da33bb76a2c2b45eef086f` | no |
+| SPMNCV | `3d061b8a744a357ce76c48f4a3f53107` | no |
+| MLCV | `0a26664494379b46e6e249911c5d7d79` | no |
+| SMLCV | `02c2859ea6b2ae76a6e0f31cf9fa2c64` | no |
+| PMLCV | `cdbe75a30941ebc3cdaa1f428d61cd5d` | no |
+| SPMLCV | `b339ecfb77bf2da3865c43df2a10d4f2` | no |
+| MNLCV | `bc5ee5b1ccec3345b5ae56a70b34e05d` | no |
+| SMNLCV | `3d587c507cd9d30bfd60faaf2b2c51c9` | no |
+| PMNLCV | `8d958ecda89cf7eb04038af9eee8b229` | no |
+| SPMNLCV | `18a93b5f87edb19566575d8490034bbd` | no |
+| MFV | `95f98290ae9a833513c16a7b78b7efc6` | no |
+| SMFV | `0b203539c98365006c755f8180c70bc2` | no |
+| MNFV | `ca143877470cda684327ba6ed5bfd6b7` | no |
+| SMNFV | `39c201a73241c88bac65cf5b32adb731` | no |
+| MLFV | `b381b0022e1b971849ace76f5a0dee12` | no |
+| SMLFV | `2d2ca2bfd705677d00668f0d83f94cf5` | no |
+| MNLFV | `4581dc8a871aa9a76822d45f22f9eb7c` | no |
+| SMNLFV | `a9cec931f0c709d5872bfc5db5983cc2` | no |
 | MIV | `15357cacf719de7920d1f54784901013` | no |
 | SMIV | `198374a97596fc38dc37dab3da35d55a` | no |
 | PMIV | `4f27c6e17bd9101eec7702ef83fdfeff` | no |
@@ -2872,30 +2872,30 @@ mark [code] (the Floor builds table below).
 | SMLIV | `39bc120327f732c533b4da0bc3812f42` | no |
 | MNLIV | `4494ec0a57bac055205aba79f1168a88` | no |
 | SMNLIV | `55526c695c9b3dfe9b974523c4bb63fc` | no |
-| MCIV | `916314059e0c1e40401983dffee44fc3` | no |
-| SMCIV | `534bd2b1dafff434ea360c7e1b6a0ee0` | no |
-| PMCIV | `b379c5123e6b5758360b249ac86d1749` | no |
-| SPMCIV | `5920f787a02614d098cad3ebf8cece63` | no |
-| MNCIV | `eca613c3d9004b9db0a9639d85e592b8` | no |
-| SMNCIV | `be2e487a7aec11cde80f4e85888aa910` | no |
-| PMNCIV | `71713a933c91914becd4de134a20153c` | no |
-| SPMNCIV | `00cf3ff15c90aaf0350d26847ab23335` | no |
-| MLCIV | `e59f8598214a8cea2f2ffa3b3ed5b6b4` | no |
-| SMLCIV | `bea89c1cb5278ff1a98b2a712c8e8acb` | no |
-| PMLCIV | `a4a138262fc24dfee1586db4fc03a2b0` | no |
-| SPMLCIV | `74c3ae2b6d23dd61c12501800c5aef32` | no |
-| MNLCIV | `5a3c7407d27827da532fa0b9a99e4b8f` | no |
-| SMNLCIV | `199a62f691b7e352afa23b1b999c140b` | no |
-| PMNLCIV | `7e4e25eb47d673521a07589696a69c93` | no |
-| SPMNLCIV | `5df68fbe64db627f3696b628285f0382` | no |
-| MFIV | `50496a9e347830873f1ecf0df7a51a26` | no |
-| SMFIV | `b4440244bfc3a9316144f6c3089e4eb4` | no |
-| MNFIV | `30ad3974dfaac70d154eefbc6cea647f` | no |
-| SMNFIV | `3a9f61420b9ce89b019df7a5c4b28995` | no |
-| MLFIV | `b33949026a91251086bcee53c5521a2c` | no |
-| SMLFIV | `82ed7fb67b1fc04b443c615dac71ef41` | no |
-| MNLFIV | `7c9706141d576157a867e727451e67fd` | no |
-| SMNLFIV | `827f4888c106efbe5746568095ca87aa` | no |
+| MCIV | `4209e8c912e721bee155b055f9345afe` | no |
+| SMCIV | `3c06d8dc9d21f01dc2adc6d9985dd225` | no |
+| PMCIV | `130567c2ba098da4f75f0c91a464f401` | no |
+| SPMCIV | `818fae7a7e1c0073aa3d9e414ca344f0` | no |
+| MNCIV | `3a5edcce07e89c0304a5cb96bf3d98cf` | no |
+| SMNCIV | `cd0b3d941743acd29167ae5fbd989e45` | no |
+| PMNCIV | `4a1a49b421bfefde9839e4627395633b` | no |
+| SPMNCIV | `11a389bbc14a17401656d109e88699f4` | no |
+| MLCIV | `256754e4efc14ba2d6614ffc4f01e21a` | no |
+| SMLCIV | `ee577ab465d86f0671b04a75746a8bad` | no |
+| PMLCIV | `1ffef8a3af19cf7292b9ca7d7d953804` | no |
+| SPMLCIV | `cf56ceede67c1ae895ab1bd0a8960bbc` | no |
+| MNLCIV | `c6507a1537976328dd5f48e45fd4b910` | no |
+| SMNLCIV | `2893aba004d4949652a5238849e9eea7` | no |
+| PMNLCIV | `933ca884efb5877be4ed23d1f712d93a` | no |
+| SPMNLCIV | `b73cf024b1d14e9c485bbec2257c5178` | no |
+| MFIV | `c5f752710aacb04cf3cc56de2b05eff2` | no |
+| SMFIV | `24939431c1f9c7779a5eb3f7810cd427` | no |
+| MNFIV | `f22491e27387b23022cda95c18e1532f` | no |
+| SMNFIV | `11e96a66aba9e0a1d841e347ac4a421d` | no |
+| MLFIV | `9645b4e009978594300d94cd2b98843d` | no |
+| SMLFIV | `3a238b9c99c9a8451fac03bf1d0f2d7b` | no |
+| MNLFIV | `7345f8bf590df4bdab93a539b811aa0e` | no |
+| SMNLFIV | `58b0ff9709ccd1e5a0a2ec6d7ed6b8c9` | no |
 <!-- END TABLE -->
 
 ### Which builds have run on a Floor

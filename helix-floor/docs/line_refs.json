@@ -9,8 +9,8 @@
  "cites": {
   "EDITOR.md:35": ["e3399bb6ee", "Pair it with HX Edit Unbound [v0.7.6](https://github.com/Sud"],
   "REVIEW-2026-11-12.md:36": ["8f42261857", "The amended handler still needs a deliberate hardware valida"],
-  "floor-web/floor-worker.js:219-221": ["e87a356a6f", "var TESTED = {          // mix -> MD5 of the build that was "],
-  "floor-web/floor-worker.js:235-240": ["7e1e21e166", "var BASE_ENV = {"],
+  "floor-web/floor-worker.js:219-220": ["8e0198d97d", "var TESTED = {          // mix -> MD5 of the build that was "],
+  "floor-web/floor-worker.js:234-239": ["7e1e21e166", "var BASE_ENV = {"],
   "floor-web/index.html:88": ["1e8797a919", "<label><input type=\"checkbox\" data-opt=\"look\"><div><b>New sc"],
   "helix-floor/README.md:184": ["869723f81e", "- Excludes `NAM_GR_METER` and `NAM_555`. The pedal counts as"],
   "helix-floor/README.md:31": ["648d1b218a", "overload a DSP. With the faster PAIR kernel layout (`NAM_PAI"],
