@@ -921,6 +921,35 @@ FAR static void settings_fill(u32 *regs, int x, int y, u32 w, u32 h)
     }
 }
 
+/* the tuner's ten tall bars (stock: x 19 + 77i, bottom 329, 70 wide, 155 tall, 116 with Type on Fine) drawn as two ramps
+ * beside the note's card instead, taller towards it, clear of the chevrons. Drawing only: the widgets keep their own
+ * numbers, which the stock sets again each time the tuner shows, and nothing repaints a moved one. The moving strobe
+ * bars (anchor 7, x their middle) become a slim slider lower in the same row, so the stock's black clear of the row
+ * still wipes the last one */
+#define SLIDE_BOTTOM 272
+#define SLIDE_H 36
+FAR static void ramp(u32 *x, u32 *y, u32 *w, u32 *h, u32 anchor)
+{
+    if (*y != 329 || (*h != 155 && *h != 116))
+        return;
+    if (anchor == 7) {
+        *y = SLIDE_BOTTOM;
+        *h = SLIDE_H;
+        return;
+    }
+    if (anchor != 6 || *w != 70)
+        return;
+    for (u32 i = 0; i < 10; i++)
+        if (*x == 19 + 77 * i) {
+            u32 tall = 56 + 20 * (i < 5 ? i : 9 - i);
+            *x = (i < 5 ? 16u : 374u) + 42 * i;
+            *y = 90 + tall / 2;                             /* 90: the card's middle */
+            *w = 34;
+            *h = tall;
+            return;
+        }
+}
+
 /* regs: the rectangle routine's saved r0..r3, r4, lr, then its stack: height, colour, anchor */
 __attribute__((used)) static void fill(u32 *regs)
 {
@@ -959,6 +988,8 @@ __attribute__((used)) static void fill(u32 *regs)
             settings_fill(regs, x, y, w, h);
         return;
     }
+    if (regs[2] == 329 && (R32(0x28175340u) & 1))                   /* TUNER_NODE: the tuner shows */
+        ramp(&regs[1], &regs[2], &regs[3], &regs[6], (u8)regs[8]);
     regs[7] = recolour(w, h, colour);
 }
 
@@ -1311,8 +1342,10 @@ FAR static void tuner(u16 *fb)
 {
     for (int i = 0; i < 20; i++) {
         u32 r = TUNER_RECTS + 0x1c * i, c = R32(r);
-        int w = (int)R32(r + 0xc), h = (int)R32(r + 0x10);
-        int x = (int)R32(r + 4) - (R8(r + 0x14) % 3) * w / 2, y = (int)R32(r + 8) - h;
+        u32 bx = R32(r + 4), by = R32(r + 8), bw = R32(r + 0xc), bh = R32(r + 0x10);
+        ramp(&bx, &by, &bw, &bh, R8(r + 0x14));             /* where it was drawn */
+        int w = (int)bw, h = (int)bh;
+        int x = (int)bx - (R8(r + 0x14) % 3) * w / 2, y = (int)by - h;
         if (w < 16 || w > 100 || h < 16 || h > 200 || x < 0 || x > 800 - w || y < 0 || y > 340 - h)
             continue;
         int red = c >> 19 & 31, green = c >> 11 & 31, blue = c >> 3 & 31;
@@ -1321,6 +1354,13 @@ FAR static void tuner(u16 *fb)
         int grey = red == green && green == blue;
         pill(fb, x, y, w, h, was, grey ? (u16)C5(red * 10 / 16, red * 10 / 16, red * 13 / 16) : was);
     }
+    for (int i = 20; i < 780; i++)                          /* the slider's track, and the mark for in tune: only */
+        for (int j = SLIDE_BOTTOM - SLIDE_H / 2 - 1; j <= SLIDE_BOTTOM - SLIDE_H / 2; j++)  /* where nothing is */
+            if (!fb[j * 800 + i])
+                fb[j * 800 + i] = CARD;
+    for (int j = 0; j < 8; j++)
+        for (int i = 399; i < 402; i++)
+            fb[(SLIDE_BOTTOM - SLIDE_H - 9 + j) * 800 + i] = fb[(SLIDE_BOTTOM + 2 + j) * 800 + i] = (u16)C5(20, 20, 22);
     volatile u16 *p = fb + 12 * 800 + 316;                  /* the note and its sharp sit on black boxes */
     if (p[2 * 800 + 92] != CARD || holes(p + 70 * 800 + 2, 180) || holes(p + 130 * 800 + 2, 180))
         rounded(fb, 316, 12, 184, 156, CARD, CARD, 0);

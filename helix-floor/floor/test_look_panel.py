@@ -1031,24 +1031,52 @@ def tuner_screen(segs):
     run()
     assert not any(mu.mem_read(FB0, 768000)), "drawn off the tuner"
     mu.mem_write(0x28175340, struct.pack("<I", 1))
-    paint(19, 174, 70, 155, 0x4A4E59)                          # 0x808080 as the rectangle hook draws it
-    paint(236, 174, 28, 155, 0xFF0000)
+    canvas, heights = 0x28400000, [56, 76, 96, 116, 136, 136, 116, 96, 76, 56]
+    plain = Floor(segs, False)
+
+    def draw(g, x, y, w, h, c):
+        g.mu.mem_write(canvas, bytes(768000))
+        g.mu.mem_write(SP, struct.pack("<3I", h, c, 6))
+        g.call(lp.HOOKS["fill"][0], canvas, x, y, w)
+        return bytes(g.mu.mem_read(canvas, 768000))
+
+    for i, tall in enumerate(heights):                          # as the stock draws its bar, through the hook
+        x, y, w, h, _, c = bars[i]
+        want = draw(plain, (16 if i < 5 else 374) + 42 * i, 90 + tall // 2, 34, tall, 0x4A4E59)
+        assert any(want) and draw(f, x, y, w, h, c) == want, f"bar {i} not drawn in its ramp place"
+    for i, tall in enumerate(heights):                          # Type on Fine: the stock's bars are 116 tall
+        want = draw(plain, (16 if i < 5 else 374) + 42 * i, 90 + tall // 2, 34, tall, 0x4A4E59)
+        assert draw(f, 19 + 77 * i, 329, 70, 116, 0x808080) == want, f"Fine: bar {i} not in its ramp place"
+    for x, w, tall in ((250, 28, 116), (431, 70, 155)):         # a strobe bar (anchor 7): a slider lower in the row
+        mu.mem_write(canvas, bytes(768000))
+        plain.mu.mem_write(canvas, bytes(768000))
+        for g, args in ((plain, (x, 272, w, 36)), (f, (x, 329, w, tall))):
+            g.mu.mem_write(SP, struct.pack("<3I", args[3], 0x89EE38, 7))
+            g.call(lp.HOOKS["fill"][0], canvas, args[0], args[1], args[2])
+        a, b = (bytes(g.mu.mem_read(canvas, 768000)) for g in (plain, f))
+        assert any(a) and a == b, f"strobe bar {w}x{tall}: not drawn as the slider"
+    off = draw(plain, 19, 329, 70, 155, 0x4A4E59)
+    mu.mem_write(0x28175340, bytes(4))
+    assert draw(f, 19, 329, 70, 155, 0x808080) == off, "moved off the tuner"
+    mu.mem_write(0x28175340, struct.pack("<I", 1))
+    paint(16, 62, 34, 56, 0x4A4E59)                            # 0x808080 as the rectangle hook draws it
+    paint(236, 236, 28, 36, 0xFF0000)                            # the strobe bar, drawn as the slider
     paint(380, 50, 40, 60, 0xFFFFFF)                            # the note
     run()
     grey = 10 << 10 | 10 << 5 | 13
-    assert (px(19, 174), px(88, 328), px(54, 174), px(19, 250), px(54, 250)) == (0, 0, grey, grey, grey), "grey bar"
-    assert (px(236, 174), px(250, 174), px(263, 328), px(250, 250)) == (0, five(0xFF0000), 0, five(0xFF0000)), "lit bar"
+    assert (px(16, 62), px(49, 117), px(33, 62), px(16, 90), px(33, 90)) == (0, 0, grey, grey, grey), "grey bar"
+    assert (px(236, 236), px(250, 236), px(263, 271), px(250, 260)) == (0, five(0xFF0000), 0, five(0xFF0000)), "lit bar"
     assert (px(400, 80), px(330, 80), px(400, 14), px(316, 12), px(499, 167)) == (five(0xFFFFFF), card, card, 0, 0)
     once = bytes(mu.mem_read(FB0, 768000))
     run()
     assert bytes(mu.mem_read(FB0, 768000)) == once, "a second frame changed the tuner"
-    paint(19, 174, 70, 155, 0x4A4E59)                           # the stock paints again, the note's box cleared
+    paint(16, 62, 34, 56, 0x4A4E59)                             # the stock paints again, the note's box cleared
     for j in range(50, 150):
         mu.mem_write(FB0 + 2 * (j * 800 + 353), bytes(2 * 95))
     run()
-    assert bytes(mu.mem_read(FB0 + 2 * (250 * 800), 1600)) == once[2 * 250 * 800:2 * 251 * 800]
-    assert (px(400, 80), px(19, 174)) == (card, 0)
-    print("tuner: rounded segments once per paint, a card behind the note")
+    assert bytes(mu.mem_read(FB0 + 2 * (115 * 800), 1600)) == once[2 * 115 * 800:2 * 116 * 800]
+    assert (px(400, 80), px(16, 62)) == (card, 0)
+    print("tuner: two ramps beside the note's card, rounded segments once per paint")
 
 
 def model_name(mu, pid):
