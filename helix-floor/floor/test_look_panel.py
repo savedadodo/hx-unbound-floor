@@ -1045,18 +1045,37 @@ def tuner_screen(segs):
         assert not any(draw(f, *bar)), f"stock bar {bar} still drawn on the tuner"
 
     off = [dim] * 7
-    reading(0x80, 0)
-    assert bars() == (off, off) and px(320, 100) == card, "no note"
-    for tenths, left, right, colour in ((-200, 5, 0, yellow), (-60, 2, 0, yellow), (0, 2, 2, green),
-                                        (150, 0, 4, yellow), (-450, 7, 0, red), (0, 2, 2, green)):
-        reading(52, tenths)
-        want = tuple([dim] * (7 - n) + [colour] * n for n in (left, right))
-        assert bars() == want, f"{tenths}: {bars()}"
-        cx = 400 + int(tenths * 340 / 500)
-        assert px(cx, 286) == colour and px(400, 60) == colour, f"{tenths}: dot or card rim"
+    for height, span, cases in (                                # Type by the stock's bar height: Coarse, Fine
+            (155, 500, ((-200, 4, 0, yellow), (-60, 1, 0, yellow), (-40, 2, 2, green), (0, 2, 2, green),
+                        (150, 0, 3, yellow), (-450, 7, 0, red), (0, 2, 2, green))),
+            (116, 200, ((-200, 7, 0, yellow), (-60, 3, 0, yellow), (-30, 1, 0, yellow), (0, 2, 2, green),
+                        (150, 0, 6, yellow), (-450, 7, 0, red), (0, 2, 2, green)))):
+        mu.mem_write(0x2971D7E4 + 0x10, struct.pack("<i", height))
+        reading(0x80, 0)
+        assert bars() == (off, off) and px(320, 100) == card, "no note"
+        for tenths, left, right, colour in cases:
+            reading(52, tenths)
+            want = tuple([dim] * (7 - n) + [colour] * n for n in (left, right))
+            assert bars() == want, f"{height} {tenths}: {bars()}"
+            cx = min(max(400 + int(tenths * 340 / span), 58), 742)
+            assert px(cx, 286) == colour and px(400, 60) == colour, f"{height} {tenths}: dot or card rim"
     once = bytes(mu.mem_read(FB0, 768000))
     run()
     assert bytes(mu.mem_read(FB0, 768000)) == once, "a second frame changed the tuner"
+    for j in range(21, 50):                                     # the stock's erase at the note's old place
+        mu.mem_write(FB0 + 2 * (j * 800 + 353), bytes(2 * 95))
+    run()
+    assert px(400, 45) == px(300, 45), "the title bar not repaired"
+    picture = lambda w: f.call(lp.HOOKS["picture"][0], FB0, 0, w, count=90_000_000)
+    for w, y in ((0x2971DA5C, 21), (0x2971DA80, 25)):           # the note and its sharp: moved once
+        mu.mem_write(w + 0x10, struct.pack("<i", y))
+        picture(w)
+        picture(w)
+        assert f.word(w + 0x10) == y + 46, f"{w:#x} at {f.word(w + 0x10)}"
+    once = bytes(mu.mem_read(FB0, 768000))
+    for w in (0x2971DA14, 0x2971DA38, 0x2971D764, 0x2971D788):  # the chevrons, plain and lit: not drawn
+        picture(w)
+        assert bytes(mu.mem_read(FB0, 768000)) == once, f"chevron {w:#x} drawn"
     reading(0x80, 0)
     assert bars() == (off, off) and px(400, 238) == 0, "the note gone: still lit"
     print("tuner: the card, two ramps and the slider follow the reading; the stock's bars not drawn")

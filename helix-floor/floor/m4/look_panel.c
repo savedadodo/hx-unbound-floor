@@ -1317,6 +1317,8 @@ FAR static void command_cards(u16 *fb)
 #define TUNER_CHEV_R 0x2971da38u
 #define TUNER_NOTE_IMG 0x2971da5cu
 #define TUNER_SHARP_IMG 0x2971da80u
+#define TUNER_LIT_L 0x2971d764u         /* the chevrons' lit pictures, over the same places */
+#define TUNER_LIT_R 0x2971d788u
 #define TUNER_SHIFT_Y 46
 
 NEAR static void plain(u16 *p, int w, int h, u16 c);
@@ -1453,10 +1455,15 @@ FAR static void tuner(u16 *fb)
     if (off > 500) off = 500;
     int aoff = off < 0 ? -off : off;
 
+    /* Type: Fine (the stock's tall bars 116 high) zooms in, +/-20 cents of track and +/-2 counted as in tune; the
+     * others show the whole +/-50 with +/-5 as in tune */
+    int fine = R32(0x2971d7e4u + 0x10) == 116;
+    int zone = fine ? 20 : 50, span = fine ? 200 : 500;
+
     u16 dim_bar = C5(5, 6, 8);
     u16 accent = C5(9, 10, 13);
     if (active) {
-        if (aoff <= 20)
+        if (aoff <= zone)
             accent = C5(11, 30, 8);
         else if (aoff <= 200)
             accent = C5(31, 25, 5);
@@ -1499,27 +1506,29 @@ FAR static void tuner(u16 *fb)
         plain(fb + 51 * 800 + 524, 56, 14, 0);
     }
 
-    /* 5. 7 + 7 flanking bar ramps: check BOTH top and middle pixels so chevron clears trigger clean redraw */
-    int lit_n = 0;
-    if (active && aoff > 20) {
-        if (aoff <= 45) lit_n = 1;
-        else if (aoff <= 80) lit_n = 2;
-        else if (aoff <= 130) lit_n = 3;
-        else if (aoff <= 190) lit_n = 4;
-        else if (aoff <= 270) lit_n = 5;
-        else if (aoff <= 370) lit_n = 6;
-        else lit_n = 7;
+    if (fb[45 * 800 + 400] != TOPBAR || fb[45 * 800 + 470] != TOPBAR) {   /* the note erased before it moved */
+        plain(fb + 21 * 800 + 350, 140, 29, TOPBAR);
+        plain(fb + 50 * 800 + 350, 140, 1, C5(7, 8, 10));
+        plain(fb + 51 * 800 + 350, 140, 9, 0);
     }
-    int in_tune = active && aoff <= 20;
+
+    /* 5. 7 + 7 flanking bar ramps: check BOTH top and middle pixels so chevron clears trigger clean redraw */
+    static const u16 steps[2][6] __attribute__((section(".far.rodata"))) = {
+        { 80, 130, 190, 270, 340, 420 }, { 35, 50, 70, 90, 120, 150 } };    /* one more bar past each: Coarse, Fine */
+    int lit_n = 0;
+    if (active && aoff > zone)
+        for (lit_n = 1; lit_n < 7 && aoff > steps[fine][lit_n - 1]; lit_n++)
+            ;
+    int in_tune = active && aoff <= zone;
     for (int i = 0; i < 7; i++) {
         int h = 46 + 16 * i;
         int y0 = 136 - h / 2;
         int lx = 46 + 34 * i;
-        u16 lc = (in_tune ? (i >= 5) : (off < -20 && i >= 7 - lit_n)) ? accent : dim_bar;
+        u16 lc = (in_tune ? (i >= 5) : (off < 0 && i >= 7 - lit_n)) ? accent : dim_bar;
         if (fb[(y0 + 10) * 800 + lx + 12] != lc || fb[136 * 800 + lx + 12] != lc)
             tuner_bar(fb, lx, y0, 24, h, lc);
         int rx = 526 + 34 * (6 - i);
-        u16 rc = (in_tune ? (i >= 5) : (off > 20 && i >= 7 - lit_n)) ? accent : dim_bar;
+        u16 rc = (in_tune ? (i >= 5) : (off > 0 && i >= 7 - lit_n)) ? accent : dim_bar;
         if (fb[(y0 + 10) * 800 + rx + 12] != rc || fb[136 * 800 + rx + 12] != rc)
             tuner_bar(fb, rx, y0, 24, h, rc);
     }
@@ -1561,7 +1570,7 @@ FAR static void tuner(u16 *fb)
     /* 7. Glowing dot on slider track: only erase old 30x30 patch and draw new dot when moved */
     int new_cx = -1;
     if (active) {
-        new_cx = 400 + (off * 340) / 500;
+        new_cx = 400 + (off * 340) / span;
         if (new_cx < 58) new_cx = 58;
         if (new_cx > 742) new_cx = 742;
     }
@@ -4082,15 +4091,12 @@ static void bridge(u16 *fb)
 __attribute__((used)) static void lp_picture(u32 canvas, u32 clip, u32 w)
 {
     if (R32(TUNER_NODE) & 1) {
-        if (w == TUNER_CHEV_L || w == TUNER_CHEV_R)
+        if (w == TUNER_CHEV_L || w == TUNER_CHEV_R || w == TUNER_LIT_L || w == TUNER_LIT_R)
             return;
-        if (w == TUNER_NOTE_IMG || w == TUNER_SHARP_IMG) {
-            u32 old_y = R32(w + 0x10);
-            R32(w + 0x10) = old_y + TUNER_SHIFT_Y;
-            stock_picture(canvas, clip, w);
-            R32(w + 0x10) = old_y;
-            return;
-        }
+        /* the note and its sharp move down for good (the tuner's setup puts them back at each open): the stock also
+         * erases them by their place, which must be the place they are drawn at */
+        if ((w == TUNER_NOTE_IMG || w == TUNER_SHARP_IMG) && R32(w + 0x10) < TUNER_SHIFT_Y)
+            R32(w + 0x10) += TUNER_SHIFT_Y;
     }
     if (w == METER_SCALE && ML_ON)      /* the panel's level meter has no place over the model list's dials */
         return;

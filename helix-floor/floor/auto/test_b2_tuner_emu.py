@@ -73,6 +73,7 @@ def main():
             for x in range(376, 424):
                 if x < 388 or y < 108 or y >= 164 or (130 <= y < 142 and x < 416):
                     mu.mem_write(FB0 + (y * 800 + x) * 2, struct.pack("<H", 0x7FFF))
+        mu.mem_write(0x2971D7E4 + 0x10, struct.pack("<i", 116 if idx % 2 else 155))   # Fine / Coarse by turns
         mu.mem_write(0x2818F73C, struct.pack("<Ii", note, off_tenths))
         mu.mem_write(0x281B9F84, struct.pack("<f", float(off_tenths)))
         # Verify fill suppression does not crash or touch note card
