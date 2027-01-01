@@ -921,10 +921,33 @@ FAR static void settings_fill(u32 *regs, int x, int y, u32 w, u32 h)
     }
 }
 
+/* B2 tuner: suppress stock's 10 tall bars, strobe bars, and 6 Fine short bars by redirecting them to a 1x1 black pixel
+ * at (0,0) (under the title bar), so tuner() owns the entire 800x349 B2 canvas cleanly with zero overlap or flicker. */
+FAR static int tuner_bar_suppress(u32 *regs)
+{
+    u32 y = regs[2], w = regs[3], h = regs[6];
+    u8 anchor = (u8)regs[8];
+    if ((y == 329 && (h == 155 || h == 116) && (anchor == 6 || anchor == 7)) ||
+        (y == 196 && h == 22 && (anchor == 6 || anchor == 7)) ||
+        (y >= 170 && y <= 332 && !regs[7] && !anchor && w >= 20)) {
+        regs[1] = 0;
+        regs[2] = 1;
+        regs[3] = 1;
+        regs[6] = 1;
+        regs[7] = 0;
+        return 1;
+    }
+    return 0;
+}
+
 /* regs: the rectangle routine's saved r0..r3, r4, lr, then its stack: height, colour, anchor */
 __attribute__((used)) static void fill(u32 *regs)
 {
     u32 w = regs[3], h = regs[6], colour = regs[7];
+    if (R32(0x28175340u) & 1) {                                     /* TUNER_NODE: suppress stock bars & clears */
+        if (tuner_bar_suppress(regs))
+            return;
+    }
     if (!colour && !(u8)regs[8]) {
         int x = (int)regs[1], y = (int)regs[2], bx, by, bw;
         if (R32(PRESETS_NODE) & 1) {
@@ -1288,42 +1311,282 @@ FAR static void command_cards(u16 *fb)
 }
 
 #define TUNER_NODE 0x28175340u
-#define TUNER_RECTS 0x2971d7e4u         /* its bars: 20 rect widgets 0x1c apart: +0 colour, +4 x, +8 bottom y, +0xc w,
-                                         * +0x10 h, +0x14 anchor (6 left, 7 centred) */
+#define TUNER_STATE 0x2818f73cu         /* +0: note (0x80 = none), +4: raw/filtered offset, +8: type */
+#define TUNER_OUT_F 0x281b9f84u         /* float: stabilized offset in tenths of a cent (-500..+500) */
+#define TUNER_CHEV_L 0x2971da14u
+#define TUNER_CHEV_R 0x2971da38u
+#define TUNER_NOTE_IMG 0x2971da5cu
+#define TUNER_SHARP_IMG 0x2971da80u
+#define TUNER_SHIFT_Y 46
 
-/* a bar the stock has just painted (its top left pixel has its own colour): corners rounded, a grey one bluish */
-NEAR static void pill(u16 *fb, int x, int y, int w, int h, u16 was, u16 to)
+NEAR static void plain(u16 *p, int w, int h, u16 c);
+FAR static int q8(u32 b);
+FAR static int fits(u32 s, int n, int wide, int *width);
+FAR static void line_of(u16 *fb, u32 s, int n, int x, int y, u16 ground);
+static u16 blend(u16 under, u16 over, int a);
+static u32 lettering __attribute__((section(".data"))) = 0;
+static u16 ink __attribute__((section(".data"))) = C5(31, 31, 31);
+
+/* solid rounded bar (radius 6) over black ground: fast middle rows via plain(), only top/bottom 6 rows rounded */
+FAR static void tuner_bar(u16 *fb, int x, int y, int w, int h, u16 c)
 {
-    volatile u16 *p = fb + y * 800 + x;
-    if (*p != was)
-        return;
-    for (int j = 0; j < h; j++, p += 800)
-        for (int k = 0; k < w; k++) {
-            if (p[k] != was)
-                continue;
-            int cx = k < 8 ? 8 - k : k - (w - 9), cy = j < 8 ? 8 - j : j - (h - 9);
-            p[k] = cx > 0 && cy > 0 && (2 * cx - 1) * (2 * cx - 1) + (2 * cy - 1) * (2 * cy - 1) > 256 ? 0 : to;
+    static const u8 inset[6] __attribute__((section(".far.rodata"))) = { 4, 2, 1, 1, 0, 0 };
+    if (h > 12)
+        plain(fb + (y + 6) * 800 + x, w, h - 12, c);
+    for (int j = 0; j < 6 && j < h; j++) {
+        int ins = inset[j];
+        int rw = w - 2 * ins;
+        for (int pass = 0; pass < 2; pass++) {
+            int row = pass ? (y + h - 1 - j) : (y + j);
+            volatile u16 *p = fb + row * 800 + x;
+            for (int k = 0; k < ins; k++)
+                p[k] = p[w - 1 - k] = 0;
+            for (int k = ins; k < ins + rw; k++)
+                p[k] = c;
         }
+    }
 }
 
-/* the tuner: its bars as rounded segments, a card behind the note */
+/* fast 2 px rounded border (radius 9) on the note card — touches ONLY outer rim pixels (~700 px) */
+FAR static void tuner_card_rim(u16 *fb, int x, int y, int w, int h, u16 edge)
+{
+    plain(fb + y * 800 + x + 9, w - 18, 2, edge);
+    plain(fb + (y + h - 2) * 800 + x + 9, w - 18, 2, edge);
+    plain(fb + (y + 9) * 800 + x, 2, h - 18, edge);
+    plain(fb + (y + 9) * 800 + x + w - 2, 2, h - 18, edge);
+    for (int j = 0; j < 9; j++) {
+        for (int side = 0; side < 2; side++) {
+            int row = side ? (y + h - 1 - j) : (y + j);
+            volatile u16 *p = fb + row * 800 + x;
+            int cy = 9 - j;
+            for (int k = 0; k < 9; k++) {
+                int cx = 9 - k;
+                int d2 = (2 * cx - 1) * (2 * cx - 1) + (2 * cy - 1) * (2 * cy - 1);
+                u16 v = d2 > 324 ? 0 : (d2 > 230 ? edge : CARD);
+                p[k] = v;
+                p[w - 1 - k] = v;
+            }
+        }
+    }
+}
+
+/* fill black pixels inside the note card with CARD without touching the white stock note letter */
+NEAR static void tuner_card_fill(u16 *fb, int x, int y, int w, int h, int wipe)
+{
+    volatile u16 *p = fb + y * 800 + x;
+    for (int j = 0; j < h; j++, p += 800)
+        for (int k = 0; k < w; k++)
+            if (wipe || !p[k])
+                p[k] = CARD;
+}
+
+/* glowing circular dot (radius 10 + soft halo) on the slider track */
+FAR static void tuner_dot(u16 *fb, int cx, int cy, u16 c)
+{
+    for (int dy = -13; dy <= 13; dy++) {
+        int y = cy + dy;
+        volatile u16 *row = fb + y * 800;
+        for (int dx = -13; dx <= 13; dx++) {
+            int x = cx + dx;
+            int d2 = dx * dx + dy * dy;
+            if (d2 <= 100)
+                row[x] = c;
+            else if (d2 <= 121)
+                row[x] = blend(row[x], c, 10);
+            else if (d2 <= 169)
+                row[x] = blend(row[x], c, 4);
+        }
+    }
+}
+
+/* per-framebuffer dirty state for tuner(): avoids redrawing unchanged regions at 18 Hz */
+static int tb_off[2] SLOW = { 9999, 9999 };
+static int tb_cx[2] SLOW = { -1, -1 };
+static int tb_muted[2] SLOW = { -1, -1 };
+static u16 tb_acc[2] SLOW = { 0, 0 };
+
+/* B2 tuner screen: title bar + Muted pill, glowing note card, 7+7 center-outward bar ramps, live cents text, dot track */
 FAR static void tuner(u16 *fb)
 {
-    for (int i = 0; i < 20; i++) {
-        u32 r = TUNER_RECTS + 0x1c * i, c = R32(r);
-        int w = (int)R32(r + 0xc), h = (int)R32(r + 0x10);
-        int x = (int)R32(r + 4) - (R8(r + 0x14) % 3) * w / 2, y = (int)R32(r + 8) - h;
-        if (w < 16 || w > 100 || h < 16 || h > 200 || x < 0 || x > 800 - w || y < 0 || y > 340 - h)
-            continue;
-        int red = c >> 19 & 31, green = c >> 11 & 31, blue = c >> 3 & 31;
-        u32 d = recolour((u32)w, (u32)h, c);                /* as the rectangle hook has drawn it */
-        u16 was = (u16)C5(d >> 19 & 31, d >> 11 & 31, d >> 3 & 31);
-        int grey = red == green && green == blue;
-        pill(fb, x, y, w, h, was, grey ? (u16)C5(red * 10 / 16, red * 10 / 16, red * 13 / 16) : was);
+    int bi = (u32)fb == FB0 ? 0 : 1;
+    u32 old_let = lettering;
+    u16 old_ink = ink;
+
+    /* 1. Title bar (y = 0..50) + X mark + "Tuner" + "Muted" pill: only draw when missing or Mute toggled */
+    u32 out_str = R32(VALUES + 0x30u);
+    int muted = out_str >= 0x28000000u && out_str < 0x2a000000u &&
+                R8(out_str) == 'M' && R8(out_str + 1) == 'u' && R8(out_str + 2) == 't' && R8(out_str + 3) == 'e';
+    int fresh = fb[2 * 800 + 360] != TOPBAR || fb[348 * 800 + 400] != CHOSEN_EDGE;
+    if (fresh || tb_muted[bi] != muted) {
+        plain(fb, 800, 50, TOPBAR);
+        plain(fb + 50 * 800, 800, 1, C5(7, 8, 10));
+        mark(fb);
+        if (R32(FONT) == 0x3546414cu) {
+            static const char title[] __attribute__((section(".far.rodata"))) = "Tuner";
+            lettering = 0;
+            ink = C5(31, 31, 31);
+            line_of(fb, (u32)title, 5, 50, 27, TOPBAR);
+        }
+        if (muted) {
+            static const char mtxt[] __attribute__((section(".far.rodata"))) = "Muted";
+            u16 pill_bg = C5(6, 5, 10);
+            tuner_bar(fb, 676, 9, 108, 32, pill_bg);
+            for (int k = 682; k < 778; k++)
+                fb[9 * 800 + k] = fb[40 * 800 + k] = CHOSEN_EDGE;
+            for (int j = 15; j < 35; j++)
+                fb[j * 800 + 676] = fb[j * 800 + 783] = CHOSEN_EDGE;
+            int w = 0;
+            lettering = (u32)name_font;
+            ink = C5(31, 31, 31);
+            fits((u32)mtxt, 5, 100, &w);
+            line_of(fb, (u32)mtxt, 5, 730 - w / 2, 26, pill_bg);
+        }
+        tb_muted[bi] = muted;
     }
-    volatile u16 *p = fb + 12 * 800 + 316;                  /* the note and its sharp sit on black boxes */
-    if (p[2 * 800 + 92] != CARD || holes(p + 70 * 800 + 2, 180) || holes(p + 130 * 800 + 2, 180))
-        rounded(fb, 316, 12, 184, 156, CARD, CARD, 0);
+
+    /* 2. Read live stabilized note & offset (tenths of a cent, -500..+500) */
+    u32 note = R32(TUNER_STATE);
+    int active = note != 0x80u;
+    int q = active ? q8(R32(TUNER_OUT_F)) : 0;
+    int off = (q + (q >= 0 ? 128 : -128)) / 256;
+    if (off < -500) off = -500;
+    if (off > 500) off = 500;
+    int aoff = off < 0 ? -off : off;
+
+    u16 dim_bar = C5(5, 6, 8);
+    u16 accent = C5(9, 10, 13);
+    if (active) {
+        if (aoff <= 20)
+            accent = C5(11, 30, 8);
+        else if (aoff <= 200)
+            accent = C5(31, 25, 5);
+        else
+            accent = C5(31, 10, 6);
+    }
+
+    /* 3. On first frame on this buffer, clear full canvas cleanly and draw static track + purple divider */
+    if (fresh) {
+        plain(fb + 51 * 800, 800, 9, 0);
+        plain(fb + 60 * 800, 308, 152, 0);
+        plain(fb + 60 * 800 + 492, 308, 152, 0);
+        plain(fb + 212 * 800, 800, 136, 0);
+        tuner_bar(fb, 46, 282, 708, 8, C5(6, 7, 9));
+        plain(fb + 271 * 800 + 398, 4, 30, C5(31, 31, 31));
+        plain(fb + 348 * 800, 800, 2, CHOSEN_EDGE);
+        tb_off[bi] = 9999;
+        tb_cx[bi] = -1;
+        tb_acc[bi] = 0;
+    }
+
+    /* 4. Note card interior + sharp cleanup + 2 px border */
+    volatile u16 *cp = fb + 62 * 800 + 310;
+    if (fresh || !active || cp[10 * 800 + 10] != CARD || holes(cp + 40 * 800, 180) || holes(cp + 100 * 800, 180)) {
+        int wipe = !active && (cp[70 * 800 + 90] != CARD || cp[70 * 800 + 70] != CARD);
+        tuner_card_fill(fb, 310, 62, 180, 148, wipe);
+    }
+    if (active && !R8(TUNER_SHARP_IMG + 0x1du) && fb[100 * 800 + 470] != CARD)
+        plain(fb + 66 * 800 + 454, 34, 136, CARD);
+    if (fresh || fb[60 * 800 + 400] != accent)
+        tuner_card_rim(fb, 308, 60, 184, 152, accent);
+
+    /* Repair top bar / gap if stock chevron clear (0x2808e4e0 at y=42..134) touched it */
+    if (fb[45 * 800 + 250] != TOPBAR || fb[45 * 800 + 550] != TOPBAR) {
+        plain(fb + 42 * 800 + 224, 56, 8, TOPBAR);
+        plain(fb + 42 * 800 + 524, 56, 8, TOPBAR);
+        plain(fb + 50 * 800 + 224, 56, 1, C5(7, 8, 10));
+        plain(fb + 50 * 800 + 524, 56, 1, C5(7, 8, 10));
+        plain(fb + 51 * 800 + 224, 56, 14, 0);
+        plain(fb + 51 * 800 + 524, 56, 14, 0);
+    }
+
+    /* 5. 7 + 7 flanking bar ramps: check BOTH top and middle pixels so chevron clears trigger clean redraw */
+    int lit_n = 0;
+    if (active && aoff > 20) {
+        if (aoff <= 45) lit_n = 1;
+        else if (aoff <= 80) lit_n = 2;
+        else if (aoff <= 130) lit_n = 3;
+        else if (aoff <= 190) lit_n = 4;
+        else if (aoff <= 270) lit_n = 5;
+        else if (aoff <= 370) lit_n = 6;
+        else lit_n = 7;
+    }
+    int in_tune = active && aoff <= 20;
+    for (int i = 0; i < 7; i++) {
+        int h = 46 + 16 * i;
+        int y0 = 136 - h / 2;
+        int lx = 46 + 34 * i;
+        u16 lc = (in_tune ? (i >= 5) : (off < -20 && i >= 7 - lit_n)) ? accent : dim_bar;
+        if (fb[(y0 + 10) * 800 + lx + 12] != lc || fb[136 * 800 + lx + 12] != lc)
+            tuner_bar(fb, lx, y0, 24, h, lc);
+        int rx = 526 + 34 * (6 - i);
+        u16 rc = (in_tune ? (i >= 5) : (off > 20 && i >= 7 - lit_n)) ? accent : dim_bar;
+        if (fb[(y0 + 10) * 800 + rx + 12] != rc || fb[136 * 800 + rx + 12] != rc)
+            tuner_bar(fb, rx, y0, 24, h, rc);
+    }
+
+    /* 6. Cents text: only redraw small 220x32 strip when off or active state changed */
+    int key = active ? off : 9998;
+    if (tb_off[bi] != key || tb_acc[bi] != accent) {
+        plain(fb + 222 * 800 + 290, 220, 32, 0);
+        if (active) {
+            char buf[16];
+            int n = 0;
+            if (aoff <= 2) {
+                static const char ok[] __attribute__((section(".far.rodata"))) = "0 cents";
+                for (int k = 0; k < 7; k++) buf[n++] = ok[k];
+            } else {
+                buf[n++] = off < 0 ? '-' : '+';
+                if (aoff < 50) {
+                    int whole = aoff / 10, frac = aoff % 10;
+                    buf[n++] = (char)('0' + whole);
+                    buf[n++] = '.';
+                    buf[n++] = (char)('0' + frac);
+                } else {
+                    int whole = (aoff + 5) / 10;
+                    if (whole >= 10) buf[n++] = (char)('0' + whole / 10);
+                    buf[n++] = (char)('0' + whole % 10);
+                }
+                static const char unit[] __attribute__((section(".far.rodata"))) = " cents";
+                for (int k = 0; k < 6; k++) buf[n++] = unit[k];
+            }
+            int w = 0;
+            lettering = (u32)name_font;
+            ink = accent;
+            fits((u32)buf, n, 210, &w);
+            line_of(fb, (u32)buf, n, 400 - w / 2, 238, 0);
+        }
+        tb_off[bi] = key;
+    }
+
+    /* 7. Glowing dot on slider track: only erase old 30x30 patch and draw new dot when moved */
+    int new_cx = -1;
+    if (active) {
+        new_cx = 400 + (off * 340) / 500;
+        if (new_cx < 58) new_cx = 58;
+        if (new_cx > 742) new_cx = 742;
+    }
+    if (tb_cx[bi] != new_cx || tb_acc[bi] != accent) {
+        int ox = tb_cx[bi];
+        if (ox >= 46) {
+            int x0 = ox - 14;
+            if (x0 < 40) x0 = 40;
+            int rw = 29;
+            if (x0 + rw > 760) rw = 760 - x0;
+            plain(fb + 271 * 800 + x0, rw, 30, 0);
+            int tx0 = x0 < 46 ? 46 : x0, tx1 = x0 + rw > 754 ? 754 : x0 + rw;
+            if (tx1 > tx0)
+                plain(fb + 282 * 800 + tx0, tx1 - tx0, 8, C5(6, 7, 9));
+            if (x0 <= 402 && x0 + rw >= 398)
+                plain(fb + 271 * 800 + 398, 4, 30, C5(31, 31, 31));
+        }
+        if (new_cx >= 0)
+            tuner_dot(fb, new_cx, 286, accent);
+        tb_cx[bi] = new_cx;
+    }
+    tb_acc[bi] = accent;
+
+    lettering = old_let;
+    ink = old_ink;
 }
 
 /* Global EQ's curve, in the place of the stock's rack picture. The twelve values are global settings 0xbe..0xc9, 44
@@ -1704,7 +1967,7 @@ NEAR static void plain(u16 *p, int w, int h, u16 c)
                 p[i] = c;
 }
 
-static u16 ink __attribute__((section(".data"))) = C5(31, 31, 31);     /* the grid's letters now */
+/* ink declared above tuner() */
 
 #ifdef BROWSE
 /* the 2 px border of a w x h box in dashes, 12 on and 8 off, the corners (r) open: from the middle of each side, so that
@@ -1754,7 +2017,7 @@ NEAR static void glyph(u16 *p, const volatile u32 *bits, int wide, int rows, u16
 
 /* the face written with: 0, the header font's condensed atlas; else an atlas laid out like it, its pixels' places
  * counted from its own start: the cards' smaller names (look_dial.h) */
-static u32 lettering __attribute__((section(".data"))) = 0;
+/* lettering declared above tuner() */
 
 /* the first of n characters at s that fit wide pixels, and their width */
 FAR static int fits(u32 s, int n, int wide, int *width)
@@ -3818,6 +4081,17 @@ static void bridge(u16 *fb)
  * are drawn as hidden widgets (the stock then only passes on their cleared area) */
 __attribute__((used)) static void lp_picture(u32 canvas, u32 clip, u32 w)
 {
+    if (R32(TUNER_NODE) & 1) {
+        if (w == TUNER_CHEV_L || w == TUNER_CHEV_R)
+            return;
+        if (w == TUNER_NOTE_IMG || w == TUNER_SHARP_IMG) {
+            u32 old_y = R32(w + 0x10);
+            R32(w + 0x10) = old_y + TUNER_SHIFT_Y;
+            stock_picture(canvas, clip, w);
+            R32(w + 0x10) = old_y;
+            return;
+        }
+    }
     if (w == METER_SCALE && ML_ON)      /* the panel's level meter has no place over the model list's dials */
         return;
     /* as a grid the model list's arrows and type pictures have no place */

@@ -1005,50 +1005,61 @@ def titled_screens(segs):
 
 
 def tuner_screen(segs):
-    """The tuner: a freshly painted bar gets rounded corners (a grey one bluish, a lit one its colour), once; the note's
-    card; nothing when the tuner is not shown."""
+    """The tuner: nothing drawn when it is not shown; the stock's bars not drawn while it is; the card, the two bar
+    ramps and the slider's dot follow the note and its offset, over the last frame."""
     f = Floor(segs, True)
     mu = f.mu
-    rects, card = 0x2971D7E4, 2 << 10 | 3 << 5 | 4
-    bars = [(19 + 77 * i, 329, 70, 155, 6, 0x808080) for i in range(10)]
-    bars += [(173 + 77 * i, 196, 70, 22, 6, 0x5A5A5A) for i in range(6)]
-    bars += [(250 + 231 * i, 329, 28, 155, 7, 0xFF0000) for i in range(3)] + [(158, 196, 28, 22, 7, 0xEAD82F)]
-    bars[19] = (900, 196, 28, 22, 7, 0xEAD82F)                 # off the screen: left alone
-    for i, (x, y, w, h, anchor, c) in enumerate(bars):
-        mu.mem_write(rects + 0x1C * i, struct.pack("<I4i2I", c, x, y, w, h, anchor | 0x100, 0))
-    five = lambda c: (c >> 19 & 31) << 10 | (c >> 11 & 31) << 5 | (c >> 3 & 31)
+    c5 = lambda r, g, b: r << 10 | g << 5 | b
+    dim, green, yellow, red, card = c5(5, 6, 8), c5(11, 30, 8), c5(31, 25, 5), c5(31, 10, 6), c5(2, 3, 4)
     px = lambda x, y: struct.unpack("<H", mu.mem_read(FB0 + 2 * (y * 800 + x), 2))[0]
-
-    def paint(x, y, w, h, c):
-        for j in range(h):
-            mu.mem_write(FB0 + 2 * ((y + j) * 800 + x), struct.pack("<H", five(c)) * w)
+    canvas = 0x28400000
 
     def run():
         mu.ctl_flush_tb()
         assert f.call(lp.VA + lp.PRESENT_AT, FB0, count=90_000_000) == 0x77
 
+    def draw(g, x, y, w, h, c, anchor=6):
+        g.mu.mem_write(canvas, bytes(768000))
+        g.mu.mem_write(SP, struct.pack("<3I", h, c, anchor))
+        g.call(lp.HOOKS["fill"][0], canvas, x, y, w)
+        return bytes(g.mu.mem_read(canvas, 768000))
+
+    def reading(note, tenths):
+        mu.mem_write(0x2818F73C, struct.pack("<I", note))
+        mu.mem_write(0x281B9F84, struct.pack("<f", float(tenths)))
+        run()
+
+    def bars():                                                 # the middle pixel of each ramp's bars
+        return [px(58 + 34 * i, 136) for i in range(7)], [px(538 + 34 * (6 - i), 136) for i in range(7)]
+
     mu.mem_write(FB0, bytes(768000))
-    run()
+    reading(0x80, 0)
     assert not any(mu.mem_read(FB0, 768000)), "drawn off the tuner"
+    plain = Floor(segs, False)
+    stock = ((19, 329, 70, 155, 0x808080, 6), (19, 329, 70, 116, 0x808080, 6), (173, 196, 70, 22, 0x5A5A5A, 6),
+             (250, 329, 28, 116, 0x89EE38, 7))                  # tall, tall on Fine, short, strobe
+    for bar in stock:
+        assert any(draw(plain, *bar)) and any(draw(f, *bar)), f"stock bar {bar} gone off the tuner"
     mu.mem_write(0x28175340, struct.pack("<I", 1))
-    paint(19, 174, 70, 155, 0x4A4E59)                          # 0x808080 as the rectangle hook draws it
-    paint(236, 174, 28, 155, 0xFF0000)
-    paint(380, 50, 40, 60, 0xFFFFFF)                            # the note
-    run()
-    grey = 10 << 10 | 10 << 5 | 13
-    assert (px(19, 174), px(88, 328), px(54, 174), px(19, 250), px(54, 250)) == (0, 0, grey, grey, grey), "grey bar"
-    assert (px(236, 174), px(250, 174), px(263, 328), px(250, 250)) == (0, five(0xFF0000), 0, five(0xFF0000)), "lit bar"
-    assert (px(400, 80), px(330, 80), px(400, 14), px(316, 12), px(499, 167)) == (five(0xFFFFFF), card, card, 0, 0)
+    for bar in stock:
+        assert not any(draw(f, *bar)), f"stock bar {bar} still drawn on the tuner"
+
+    off = [dim] * 7
+    reading(0x80, 0)
+    assert bars() == (off, off) and px(320, 100) == card, "no note"
+    for tenths, left, right, colour in ((-200, 5, 0, yellow), (-60, 2, 0, yellow), (0, 2, 2, green),
+                                        (150, 0, 4, yellow), (-450, 7, 0, red), (0, 2, 2, green)):
+        reading(52, tenths)
+        want = tuple([dim] * (7 - n) + [colour] * n for n in (left, right))
+        assert bars() == want, f"{tenths}: {bars()}"
+        cx = 400 + int(tenths * 340 / 500)
+        assert px(cx, 286) == colour and px(400, 60) == colour, f"{tenths}: dot or card rim"
     once = bytes(mu.mem_read(FB0, 768000))
     run()
     assert bytes(mu.mem_read(FB0, 768000)) == once, "a second frame changed the tuner"
-    paint(19, 174, 70, 155, 0x4A4E59)                           # the stock paints again, the note's box cleared
-    for j in range(50, 150):
-        mu.mem_write(FB0 + 2 * (j * 800 + 353), bytes(2 * 95))
-    run()
-    assert bytes(mu.mem_read(FB0 + 2 * (250 * 800), 1600)) == once[2 * 250 * 800:2 * 251 * 800]
-    assert (px(400, 80), px(19, 174)) == (card, 0)
-    print("tuner: rounded segments once per paint, a card behind the note")
+    reading(0x80, 0)
+    assert bars() == (off, off) and px(400, 238) == 0, "the note gone: still lit"
+    print("tuner: the card, two ramps and the slider follow the reading; the stock's bars not drawn")
 
 
 def model_name(mu, pid):
